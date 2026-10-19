@@ -266,15 +266,15 @@ public final class EspetroTeamBridge {
     }
 
     /**
-     * 客户端己方票数行：固定按「进攻方/防守方:攻/守」顺序返回两个数字，
-     * 例如 {@code 进攻方/防守方:1234/1100}。
+     * 客户端己方票数行：V 小地图下方只显示**本方剩余票数**，例如 {@code 己方票数:1234}。
+     *
+     * <p>阵营取本地玩家的权威队伍（记分板优先，其次 Espetro 的 ClientGameState）；
+     * 票数仍读 {@code TroopCountOverlay} 的客户端缓存（由 {@code TroopCountSyncPacket} 写入）。</p>
      *
      * <p>注意不能用服务端 {@code TroopCountManager#getAttackTroops()/getDefendTroops()}：
-     * 它们读的是服务端记分板，客户端调用只会得到 0。客户端数据由既有的
-     * {@code TroopCountSyncPacket} 写进 {@code TroopCountOverlay}，
-     * 这里反射该客户端缓存的两个 getter 与既有的 {@code isVisible()}。</p>
+     * 它们读的是服务端记分板，客户端调用只会得到 0。</p>
      *
-     * @return Espetro 版本较旧（没有这些 getter）或本局还没同步到票数时返回 null，调用方不显示。
+     * @return 阵营未知（未选边/观战）、Espetro 版本较旧（没有这些 getter）或本局还没同步到票数时返回 null，调用方不显示。
      */
     public static String getTroopCountLine() {
         Boolean visible = invokeStaticBooleanIfPresent(
@@ -282,14 +282,29 @@ public final class EspetroTeamBridge {
         if (!Boolean.TRUE.equals(visible)) {
             return null;
         }
-        Integer attack = invokeStaticIntIfPresent(
-            ESPETRO_TROOP_COUNT_CLASS_NAME, "getAttackTroops", new Class<?>[0]);
-        Integer defend = invokeStaticIntIfPresent(
-            ESPETRO_TROOP_COUNT_CLASS_NAME, "getDefendTroops", new Class<?>[0]);
-        if (attack == null || defend == null) {
+        String team = localPlayerTeam();
+        String getter = ATTACK.equals(team) ? "getAttackTroops"
+            : DEFEND.equals(team) ? "getDefendTroops"
+            : null;
+        if (getter == null) {
             return null;
         }
-        return "进攻方/防守方:" + attack + "/" + defend;
+        Integer tickets = invokeStaticIntIfPresent(
+            ESPETRO_TROOP_COUNT_CLASS_NAME, getter, new Class<?>[0]);
+        if (tickets == null) {
+            return null;
+        }
+        return "己方票数:" + tickets;
+    }
+
+    /** 本地玩家阵营（客户端）；专用服务器或无法判定时返回 null。 */
+    private static String localPlayerTeam() {
+        try {
+            net.minecraft.client.Minecraft minecraft = net.minecraft.client.Minecraft.getInstance();
+            return getPlayerTeam(minecraft.player);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     /** 公开：是否小队长（服务端）。 */
