@@ -1649,6 +1649,10 @@ public class CapturePointManager {
                 if (player.serverLevel() != serverLevel || !isPlayerInTeam(player)) {
                     continue;
                 }
+                // 倒地玩家不参与占点：不计入人数、不累积进度、也不发据点奖励
+                if (isPlayerDowned(player)) {
+                    continue;
+                }
                 BlockPos pos = player.blockPosition();
                 UUID playerUUID = player.getUUID();
                 Map<String, Long> enterByPoint = playerEnterTimeByPoint
