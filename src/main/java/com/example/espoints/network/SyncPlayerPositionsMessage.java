@@ -47,9 +47,17 @@ public final class SyncPlayerPositionsMessage {
         private final int squadId;
         private final boolean squadLeader;
         private final boolean commander;
+        /** 是否处于倒地待救援状态（服务端按实体表现判定；医疗兵地图据此换图标）。 */
+        private final boolean downed;
 
         public PlayerPosition(double x, double y, double z, String name, String teamName,
                               float yaw, int squadId, boolean squadLeader, boolean commander) {
+            this(x, y, z, name, teamName, yaw, squadId, squadLeader, commander, false);
+        }
+
+        public PlayerPosition(double x, double y, double z, String name, String teamName,
+                              float yaw, int squadId, boolean squadLeader, boolean commander,
+                              boolean downed) {
             this.x = x;
             this.y = y;
             this.z = z;
@@ -59,10 +67,16 @@ public final class SyncPlayerPositionsMessage {
             this.squadId = squadId;
             this.squadLeader = squadLeader;
             this.commander = commander;
+            this.downed = downed;
         }
 
         public static PlayerPosition positionOnly(double x, double y, double z, float yaw) {
-            return new PlayerPosition(x, y, z, "", "", yaw, NO_SQUAD, false, false);
+            return new PlayerPosition(x, y, z, "", "", yaw, NO_SQUAD, false, false, false);
+        }
+
+        public static PlayerPosition positionOnly(double x, double y, double z, float yaw,
+                                                  boolean downed) {
+            return new PlayerPosition(x, y, z, "", "", yaw, NO_SQUAD, false, false, downed);
         }
 
         public double getX() { return x; }
@@ -74,6 +88,15 @@ public final class SyncPlayerPositionsMessage {
         public int getSquadId() { return squadId; }
         public boolean isSquadLeader() { return squadLeader; }
         public boolean isCommander() { return commander; }
+        public boolean isDowned() { return downed; }
+
+        /** 复制坐标/朝向等位置字段，但换成身份表里的名字/队伍/班组信息（倒地标记原样保留）。 */
+        public PlayerPosition withIdentity(String identityName, String identityTeam,
+                                           int identitySquadId, boolean identitySquadLeader,
+                                           boolean identityCommander) {
+            return new PlayerPosition(x, y, z, identityName, identityTeam, yaw,
+                identitySquadId, identitySquadLeader, identityCommander, downed);
+        }
     }
 
     public static void encode(SyncPlayerPositionsMessage message, FriendlyByteBuf buf) {
@@ -89,6 +112,7 @@ public final class SyncPlayerPositionsMessage {
             buf.writeInt(toFixed(position.x));
             buf.writeInt(toFixed(position.z));
             buf.writeByte(toPackedYaw(position.yaw));
+            buf.writeBoolean(position.downed);
         }
     }
 
@@ -108,7 +132,8 @@ public final class SyncPlayerPositionsMessage {
             double x = fromFixed(buf.readInt());
             double z = fromFixed(buf.readInt());
             float yaw = fromPackedYaw(buf.readUnsignedByte());
-            positions.put(shortId, PlayerPosition.positionOnly(x, 0.0D, z, yaw));
+            boolean downed = buf.readBoolean();
+            positions.put(shortId, PlayerPosition.positionOnly(x, 0.0D, z, yaw, downed));
         }
         return new SyncPlayerPositionsMessage(session, positions);
     }

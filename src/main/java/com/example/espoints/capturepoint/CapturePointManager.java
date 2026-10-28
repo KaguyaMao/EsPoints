@@ -18,6 +18,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraftforge.event.TickEvent;
@@ -2055,7 +2056,7 @@ public class CapturePointManager {
             }
             SyncPlayerPositionsMessage.PlayerPosition pos =
                 SyncPlayerPositionsMessage.PlayerPosition.positionOnly(
-                    sample.x, sample.y, sample.z, sample.yaw);
+                    sample.x, sample.y, sample.z, sample.yaw, isPlayerDowned(player));
             positionsByTeam.computeIfAbsent(teamName, ignored -> new HashMap<>())
                 .put(shortId, pos);
             identitiesByTeam.computeIfAbsent(teamName, ignored -> new ArrayList<>())
@@ -2079,6 +2080,48 @@ public class CapturePointManager {
             SyncPlayerPositionsMessage.sendToPlayers(
                 entry.getValue(), tacticalPositionSession,
                 positionsByTeam.getOrDefault(entry.getKey(), Map.of()));
+        }
+    }
+
+    /** realgrisly DownedState#isDowned(UUID) 的反射句柄（软依赖，模组不在时为 null）。 */
+    private static java.lang.reflect.Method realGrislyIsDowned;
+    private static boolean realGrislyProbed;
+
+    /**
+     * 倒地判定：优先反射 realgrisly 的 {@code DownedState.isDowned(UUID)}（模组不在时不产生硬依赖），
+     * 反射不可用时退回实体表现判定（隐身 + 血量被压到 1）。
+     *
+     * <p>不再要求 {@code Pose.SWIMMING}：姿态同步依赖 forcedPose 在下一个 tick 被
+     * {@code Player.updatePlayerPose()} 写进 DATA_POSE，存在时序/覆盖问题，曾导致地图倒地图标不显示。</p>
+     */
+    private static boolean isPlayerDowned(ServerPlayer player) {
+        if (!player.isAlive()) return false;
+        boolean tagged = false;
+        try {
+            tagged = player.getPersistentData().getBoolean("realgrisly_downed");
+        } catch (Throwable ignored) {
+        }
+        Boolean probed = tagged ? Boolean.TRUE : realGrislyDowned(player);
+        return probed != null ? probed : (player.isInvisible() && player.getHealth() <= 2.0f);
+    }
+
+    /** @return 倒地状态；realgrisly 不可用时返回 null（调用方退回表现判定） */
+    private static Boolean realGrislyDowned(ServerPlayer player) {
+        if (!realGrislyProbed) {
+            realGrislyProbed = true;
+            try {
+                Class<?> cls = Class.forName("com.lol141.realgrisly.server.DownedState");
+                realGrislyIsDowned = cls.getMethod("isDowned", java.util.UUID.class);
+            } catch (Throwable ignored) {
+                realGrislyIsDowned = null;
+            }
+        }
+        if (realGrislyIsDowned == null) return null;
+        try {
+            Object result = realGrislyIsDowned.invoke(null, player.getUUID());
+            return result instanceof Boolean b ? b : null;
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
@@ -2153,7 +2196,7 @@ public class CapturePointManager {
 
             int shortId = tacticalPlayerId(playerUUID);
             positions.put(shortId, SyncPlayerPositionsMessage.PlayerPosition.positionOnly(
-                sample.x, sample.y, sample.z, sample.yaw));
+                sample.x, sample.y, sample.z, sample.yaw, isPlayerDowned(onlinePlayer)));
             identities.add(new SyncPlayerIdentityMessage.Identity(
                 shortId, playerUUID, playerName, teamName, squadId,
                 squadLeader, commander));

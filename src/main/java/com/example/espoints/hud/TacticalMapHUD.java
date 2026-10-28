@@ -123,6 +123,14 @@ public class TacticalMapHUD implements IGuiOverlay {
     // 所有地图标志使用最大显示范围时的固定像素尺寸，不再随缩放变化。
     private static final int LOCAL_PLAYER_MARKER_SIZE = 7;
     private static final int TEAMMATE_MARKER_SIZE = 6;
+    /** 医疗兵视角：倒地队友的地图图标（256×256 源图）与上方闪烁的求援图标。 */
+    private static final ResourceLocation MAP_DOWNED_ICON = ResourceLocation.fromNamespaceAndPath(
+        ESPointsMod.MOD_ID, "textures/gui/map/incap2_256_256.png");
+    private static final ResourceLocation MAP_DOWNED_REQUEST = ResourceLocation.fromNamespaceAndPath(
+        ESPointsMod.MOD_ID, "textures/gui/map/request_incap_2.png");
+    /** 与地图载具图标同尺寸（8×8 像素）。 */
+    private static final int DOWNED_MAP_ICON_SIZE = 8;
+    private static final long DOWNED_MAP_BLINK_MS = 400L;
     private static final int CAPTURE_POINT_MARKER_SIZE = 3;
     private static final int BASTION_MARKER_SIZE = 12;
     private static final int VEHICLE_SUPPLY_STATION_MARKER_SIZE = 6;
@@ -1185,6 +1193,15 @@ public class TacticalMapHUD implements IGuiOverlay {
      * @param mapWidth 地图宽度
      * @param mapHeight 地图高度
      */
+    /** 兜底识别：服务端倒地标记缺失时，用本地实体状态（存活+隐形+趴下）判断倒地队友 */
+    private boolean isDownedLocally(UUID playerUUID) {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft.level == null) return false;
+        net.minecraft.world.entity.player.Player p = minecraft.level.getPlayerByUUID(playerUUID);
+        return p != null && p.isAlive() && p.isInvisible()
+            && p.getPose() == net.minecraft.world.entity.Pose.SWIMMING;
+    }
+
     private void renderOtherPlayersOnMap(GuiGraphics guiGraphics, LocalPlayer localPlayer, MapViewport viewport,
                                          float partialTick) {
         // 使用配置类检查是否显示玩家位置
@@ -1223,6 +1240,16 @@ public class TacticalMapHUD implements IGuiOverlay {
             }
             
             if (!EspetroTeamBridge.isSameTeam(localTeam, pos.getTeamName())) {
+                continue;
+            }
+
+            // 医疗兵视角：倒地队友不画普通玩家图标，改为伤员图标 + 上方闪烁的求援图标
+            if ((pos.isDowned() || isDownedLocally(playerUUID)) && org.espetro.client.ClientMedicState.isMedic()) {
+                double downedX = viewport.screenXd(otherPlayerX);
+                double downedY = viewport.screenYd(otherPlayerZ);
+                renderDownedTeammateOnMap(guiGraphics, downedX, downedY);
+                considerMarkerHover(downedX, downedY, DOWNED_MAP_ICON_SIZE,
+                    otherPlayerX, otherPlayerZ);
                 continue;
             }
 
@@ -1265,6 +1292,14 @@ public class TacticalMapHUD implements IGuiOverlay {
                     }
 
                     if (!EspetroTeamBridge.isSameTeam(localTeam, EspetroTeamBridge.getPlayerTeam(otherPlayer))) {
+                        continue;
+                    }
+
+                    // 医疗兵：倒地队友换成伤员图标（本地兜底分支同样处理）
+                    if (otherPlayer.getPose() == net.minecraft.world.entity.Pose.SWIMMING
+                            && org.espetro.client.ClientMedicState.isMedic()) {
+                        renderDownedTeammateOnMap(guiGraphics,
+                            viewport.screenXd(otherPlayerX), viewport.screenYd(otherPlayerZ));
                         continue;
                     }
 
@@ -1879,6 +1914,23 @@ public class TacticalMapHUD implements IGuiOverlay {
         } finally {
             RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
             guiGraphics.pose().popPose();
+        }
+    }
+
+    /**
+     * 医疗兵专属：把倒地队友画成伤员图标，并在其上方按 400ms 间隔闪烁求援图标。
+     * 尺寸与地图载具图标一致（8×8），颜色不走队伍着色，保持原图形。
+     */
+    private void renderDownedTeammateOnMap(GuiGraphics guiGraphics, double x, double y) {
+        int size = DOWNED_MAP_ICON_SIZE;
+        int half = size / 2;
+        int drawX = (int) Math.round(x) - half;
+        int drawY = (int) Math.round(y) - half;
+        guiGraphics.blit(MAP_DOWNED_ICON, drawX, drawY, 0.0F, 0.0F,
+            size, size, 256, 256);
+        if ((System.currentTimeMillis() / DOWNED_MAP_BLINK_MS) % 2L == 0L) {
+            guiGraphics.blit(MAP_DOWNED_REQUEST, drawX, drawY - size,
+                0.0F, 0.0F, size, size, 128, 128);
         }
     }
 

@@ -59,7 +59,8 @@ public final class ClientPlayerIdentityState {
             result.put(identity.uuid(), new SyncPlayerPositionsMessage.PlayerPosition(
                 sample.getX(), sample.getY(), sample.getZ(),
                 identity.name(), identity.team(), sample.getYaw(),
-                identity.squadId(), identity.squadLeader(), identity.commander()));
+                identity.squadId(), identity.squadLeader(), identity.commander(),
+                sample.isDowned()));
         }
         return result;
     }

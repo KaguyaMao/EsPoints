@@ -219,12 +219,16 @@ public final class EspetroTeamBridge {
      * 使用 Espetro 名牌规则为战术地图上的队友图标着色（依赖客户端小队缓存）。
      */
     public static int getMapPlayerColor(String playerName) {
+        if (!isClientDist()) {
+            return DEFAULT_TEAMMATE_COLOR;
+        }
+
         try {
             Class<?> tacticalStateClass = Class.forName(ESPETRO_CLIENT_TACTICAL_STATE_CLASS_NAME);
             Method method = tacticalStateClass.getMethod("getNameColor", String.class);
             Object result = method.invoke(null, playerName);
             return result instanceof Number color ? color.intValue() : DEFAULT_TEAMMATE_COLOR;
-        } catch (ReflectiveOperationException ignored) {
+        } catch (Throwable ignored) {
             return DEFAULT_TEAMMATE_COLOR;
         }
     }
@@ -255,12 +259,16 @@ public final class EspetroTeamBridge {
     }
 
     public static int getLocalSquadId() {
+        if (!isClientDist()) {
+            return -1;
+        }
+
         try {
             Class<?> tacticalStateClass = Class.forName(ESPETRO_CLIENT_TACTICAL_STATE_CLASS_NAME);
             Method method = tacticalStateClass.getMethod("getMySquadId");
             Object result = method.invoke(null);
             return result instanceof Number number ? number.intValue() : -1;
-        } catch (ReflectiveOperationException ignored) {
+        } catch (Throwable ignored) {
             return -1;
         }
     }
@@ -299,12 +307,26 @@ public final class EspetroTeamBridge {
 
     /** 本地玩家阵营（客户端）；专用服务器或无法判定时返回 null。 */
     private static String localPlayerTeam() {
+        if (!isClientDist()) {
+            return null;
+        }
+        // 必须用反射：直接写 net.minecraft.client.Minecraft 会让专用服务器在
+        // 校验本类时加载 Minecraft → LocalPlayer，触发 RuntimeDistCleaner 异常。
         try {
-            net.minecraft.client.Minecraft minecraft = net.minecraft.client.Minecraft.getInstance();
-            return getPlayerTeam(minecraft.player);
+            Class<?> minecraftClass = Class.forName("net.minecraft.client.Minecraft");
+            Object minecraft = minecraftClass.getMethod("getInstance").invoke(null);
+            if (minecraft == null) {
+                return null;
+            }
+            Object player = minecraftClass.getField("player").get(minecraft);
+            return player instanceof Player p ? getPlayerTeam(p) : null;
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    private static boolean isClientDist() {
+        return net.minecraftforge.fml.loading.FMLEnvironment.dist.isClient();
     }
 
     /** 公开：是否小队长（服务端）。 */
@@ -337,7 +359,7 @@ public final class EspetroTeamBridge {
                 .getMethod("canLocalPlayerPlacePing", String.class)
                 .invoke(null, player.getName().getString());
             return Boolean.TRUE.equals(value);
-        } catch (ReflectiveOperationException ignored) {
+        } catch (Throwable ignored) {
             // 缓存尚未同步时允许打开，选择结果仍必须通过服务端权威校验。
             return true;
         }
@@ -366,7 +388,7 @@ public final class EspetroTeamBridge {
             if (result instanceof Number number) {
                 return number.intValue();
             }
-        } catch (ReflectiveOperationException ignored) {
+        } catch (Throwable ignored) {
         }
         return com.example.espoints.tactical.TacticalMarker.NO_SQUAD;
     }
@@ -423,7 +445,7 @@ public final class EspetroTeamBridge {
             Method getDefendCommander = voteManagerClass.getMethod("getDefendCommander");
             return player.getUUID().equals(getAttackCommander.invoke(voteManager))
                 || player.getUUID().equals(getDefendCommander.invoke(voteManager));
-        } catch (ReflectiveOperationException ignored) {
+        } catch (Throwable ignored) {
             return false;
         }
     }
@@ -447,7 +469,7 @@ public final class EspetroTeamBridge {
 
             return isSquadLeaderInSnapshots(getSquadSnapshots.invoke(squadManager, ATTACK), player.getUUID())
                 || isSquadLeaderInSnapshots(getSquadSnapshots.invoke(squadManager, DEFEND), player.getUUID());
-        } catch (ReflectiveOperationException ignored) {
+        } catch (Throwable ignored) {
             return false;
         }
     }
@@ -482,7 +504,7 @@ public final class EspetroTeamBridge {
             Class<?> targetClass = Class.forName(className);
             Method method = targetClass.getMethod(methodName, parameterTypes);
             return Boolean.TRUE.equals(method.invoke(null, args));
-        } catch (ReflectiveOperationException ignored) {
+        } catch (Throwable ignored) {
             return false;
         }
     }
@@ -495,7 +517,7 @@ public final class EspetroTeamBridge {
             return Boolean.TRUE.equals(method.invoke(null, args));
         } catch (ClassNotFoundException | NoSuchMethodException ignored) {
             return null;
-        } catch (ReflectiveOperationException ignored) {
+        } catch (Throwable ignored) {
             return false;
         }
     }
@@ -509,7 +531,7 @@ public final class EspetroTeamBridge {
             return result instanceof Number number ? number.intValue() : null;
         } catch (ClassNotFoundException | NoSuchMethodException ignored) {
             return null;
-        } catch (ReflectiveOperationException ignored) {
+        } catch (Throwable ignored) {
             return null;
         }
     }
@@ -520,18 +542,22 @@ public final class EspetroTeamBridge {
             Method method = espetroClass.getMethod("getPlayerTeam", ServerPlayer.class);
             Object result = method.invoke(null, player);
             return result instanceof String team ? canonicalizeTeamName(team) : null;
-        } catch (ReflectiveOperationException ignored) {
+        } catch (Throwable ignored) {
             return null;
         }
     }
 
     private static String getClientPlayerTeam() {
+        if (!isClientDist()) {
+            return null;
+        }
+
         try {
             Class<?> clientGameStateClass = Class.forName(ESPETRO_CLIENT_GAME_STATE_CLASS_NAME);
             Method method = clientGameStateClass.getMethod("getPlayerTeam");
             Object result = method.invoke(null);
             return result instanceof String team ? canonicalizeTeamName(team) : null;
-        } catch (ReflectiveOperationException ignored) {
+        } catch (Throwable ignored) {
             return null;
         }
     }
