@@ -2,6 +2,7 @@ package com.example.espoints.hud;
 
 import com.example.espoints.tactical.TacticalMapGrid;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.resources.ResourceLocation;
 import org.esradial.client.RadialUiText;
 
 /** Projection changes line density, but never the 300/100/100:3 world-space cells. */
@@ -68,8 +69,18 @@ public final class TacticalMapGridRenderer {
     }
     public static void drawChrome(GuiGraphics g, TacticalMapGrid grid, View v, TacticalMapGrid.Address hover,
                                   double mouseX, double mouseY, String markerCoordinates, boolean interactive) {
+        drawChrome(g, grid, v, hover, mouseX, mouseY, markerCoordinates, interactive, null, null);
+    }
+
+    /**
+     * @param markerIdentity 悬停到玩家图标时多显示的一行（小队序号 + 火力组 + 名字），可为 null
+     * @param markerIcon     该玩家职业图标纹理，可为 null（缺失时只显示文字）
+     */
+    public static void drawChrome(GuiGraphics g, TacticalMapGrid grid, View v, TacticalMapGrid.Address hover,
+                                  double mouseX, double mouseY, String markerCoordinates, boolean interactive,
+                                  String markerIdentity, ResourceLocation markerIcon) {
         RadialUiText.beginFrame();
-        var tooltip=tooltip(v,hover,mouseX,mouseY,markerCoordinates,interactive);
+        var tooltip=tooltip(v,hover,mouseX,mouseY,markerCoordinates,interactive,markerIdentity,markerIcon,grid);
         // Detail numbers are local to the hovered parent: no wall of tiny labels.
         if (hover != null) {
             boolean smallNumbers = TacticalMapGrid.SMALL * v.scaleX >= 25 && TacticalMapGrid.SMALL * v.scaleZ >= 20;
@@ -84,18 +95,37 @@ public final class TacticalMapGridRenderer {
         g.renderOutline(x, y, width, height, 0xFF8FC7C4);
         RadialUiText.draw(g,RadialUiText.fit(label,width-10,9,600),x+5,y+3,0xFFE4FFF8,9,600);
         RadialUiText.draw(g,RadialUiText.fit(detail,width-10,9,500),x+5,y+15,0xFFAFC3C7,9,500);
+        if (tooltip.identity() != null) {
+            int cursor = x + 5;
+            if (tooltip.icon() != null) {
+                g.blit(tooltip.icon(), cursor, y + 26, 0, 0, 9, 9, 9, 9);
+                cursor += 11;
+            }
+            RadialUiText.draw(g,RadialUiText.fit(tooltip.identity(),width-(cursor-x)-5,9,500),
+                cursor,y+26,0xFFE4FFF8,9,500);
+        }
     }
-    private record Tooltip(int x,int y,int width,int height,String label,String detail) { }
-    private static Tooltip tooltip(View v,TacticalMapGrid.Address hover,double mouseX,double mouseY,String markerCoordinates,boolean interactive) {
+    private record Tooltip(int x,int y,int width,int height,String label,String detail,
+                           String identity,ResourceLocation icon) { }
+    private static Tooltip tooltip(View v,TacticalMapGrid.Address hover,double mouseX,double mouseY,
+                                   String markerCoordinates,boolean interactive,
+                                   String markerIdentity,ResourceLocation markerIcon,
+                                   TacticalMapGrid grid) {
         if (hover == null || !interactive || mouseX < v.left + 13 || mouseY < v.top + 13) return null;
         String label = hover.label();
         String detail = markerCoordinates == null ? "X: " + (long) Math.floor(v.worldX(mouseX)) + "  Z: " + (long) Math.floor(v.worldZ(mouseY)) : markerCoordinates;
-        int width = Math.min(v.width,(int)Math.ceil(Math.max(RadialUiText.width(label,9,600),RadialUiText.width(detail,9,500)))+10), height = 28;
+        boolean showIdentity = markerIdentity != null && !markerIdentity.isBlank();
+        int identityWidth = showIdentity
+            ? (int) Math.ceil(RadialUiText.width(markerIdentity,9,500)) + (markerIcon != null ? 11 : 0)
+            : 0;
+        int width = Math.min(v.width,(int)Math.ceil(Math.max(Math.max(RadialUiText.width(label,9,600),RadialUiText.width(detail,9,500)), identityWidth))+10);
+        int height = showIdentity ? 39 : 28;
         int x = (int) mouseX + 12, y = (int) mouseY + 12;
         if (x + width > v.right()) x = (int) mouseX - width - 10;
         if (y + height > v.bottom()) y = (int) mouseY - height - 10;
         x = Math.max(v.left, Math.min(v.right() - width, x)); y = Math.max(v.top, Math.min(v.bottom() - height, y));
-        return new Tooltip(x,y,width,height,label,detail);
+        return new Tooltip(x,y,width,height,label,detail, showIdentity ? markerIdentity : null,
+            showIdentity ? markerIcon : null);
     }
     private static void numbers(GuiGraphics g, TacticalMapGrid grid, View v, double x, double z, double step, int color, int skip, Tooltip tooltip) {
         if (step * v.scaleX < 25 || step * v.scaleZ < 20) return;

@@ -1584,9 +1584,12 @@ public class TacticalMapHUD implements IGuiOverlay {
 
         // 右键菜单（标点轮盘）打开时不画悬停数字/提示框：它们会盖住菜单，且此时也不需要坐标。
         if (config.showGrid && !markerWheel.active()) {
+            PlayerHoverTag hoverTag = hoveredPlayerTag();
             TacticalMapGridRenderer.drawChrome(guiGraphics, grid, gridView, gridHover, markerHoverMouseX, markerHoverMouseY,
                 hoveredMapMarker == null ? null : "标记 X: " + hoveredMapMarker.x + "  Z: " + hoveredMapMarker.z,
-                showInteractionChrome);
+                showInteractionChrome,
+                hoverTag == null ? null : hoverTag.prefix() + hoverTag.name(),
+                hoverTag == null ? null : hoverTag.icon());
         }
         guiGraphics.disableScissor();
         guiGraphics.renderOutline(content.left, content.top, content.width, content.height, 0xCC000000);
