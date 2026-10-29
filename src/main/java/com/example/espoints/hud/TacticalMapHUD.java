@@ -37,6 +37,7 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.saveddata.maps.MapDecoration;
@@ -58,8 +59,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 战术地图HUD类，通过V键打开，显示玩家周围更大范围的据点信息
@@ -119,6 +122,9 @@ public class TacticalMapHUD implements IGuiOverlay {
         ResourceLocation.fromNamespaceAndPath(ESPointsMod.MOD_ID, "textures/gui/map/vehicle_supply.png");
     private static final int COLOR_FRIENDLY_WHITE = 0xFFFFFFFF;
     private static final int COLOR_ENEMY_RED = 0xFFFF5555;
+    /** 职业图标短名 → 纹理路径的解析缓存（缺失记为空，避免每帧查资源包）。 */
+    private static final Map<String, Optional<ResourceLocation>> CLASS_ICON_CACHE =
+        new ConcurrentHashMap<>();
     private static final int MAP_BACKGROUND_FALLBACK_COLOR = 0xAA1D211B;
     // 所有地图标志使用最大显示范围时的固定像素尺寸，不再随缩放变化。
     private static final int LOCAL_PLAYER_MARKER_SIZE = 7;
@@ -1249,7 +1255,7 @@ public class TacticalMapHUD implements IGuiOverlay {
                 double downedY = viewport.screenYd(otherPlayerZ);
                 renderDownedTeammateOnMap(guiGraphics, downedX, downedY);
                 considerMarkerHover(downedX, downedY, DOWNED_MAP_ICON_SIZE,
-                    otherPlayerX, otherPlayerZ);
+                    otherPlayerX, otherPlayerZ, playerUUID);
                 continue;
             }
 
@@ -1262,7 +1268,8 @@ public class TacticalMapHUD implements IGuiOverlay {
                     pos.isSquadLeader(), pos.isCommander()));
             renderMapPlayerIcon(guiGraphics, mapPosX, mapPosY, otherPlayerYaw,
                 TEAMMATE_MARKER_SIZE, teammateColor);
-            considerMarkerHover(mapPosX, mapPosY, TEAMMATE_MARKER_SIZE, otherPlayerX, otherPlayerZ);
+            considerMarkerHover(mapPosX, mapPosY, TEAMMATE_MARKER_SIZE,
+                otherPlayerX, otherPlayerZ, playerUUID);
         }
         
         // 如果没有同步到玩家位置，尝试直接获取本地玩家列表作为备选方案
@@ -1310,7 +1317,7 @@ public class TacticalMapHUD implements IGuiOverlay {
                         Mth.rotLerp(partialTick, otherPlayer.yRotO, otherPlayer.getYRot()),
                         TEAMMATE_MARKER_SIZE, teammateColor);
                     considerMarkerHover(mapPosX, mapPosY, TEAMMATE_MARKER_SIZE,
-                        otherPlayerX, otherPlayerZ);
+                        otherPlayerX, otherPlayerZ, otherPlayer.getUUID());
                 }
             }
         }
@@ -2916,6 +2923,11 @@ public class TacticalMapHUD implements IGuiOverlay {
 
     private void considerMarkerHover(double screenX, double screenY, int markerSize,
                                      double worldX, double worldZ) {
+        considerMarkerHover(screenX, screenY, markerSize, worldX, worldZ, null);
+    }
+
+    private void considerMarkerHover(double screenX, double screenY, int markerSize,
+                                     double worldX, double worldZ, UUID playerId) {
         if (!markerHoverEnabled) {
             return;
         }
@@ -2930,7 +2942,8 @@ public class TacticalMapHUD implements IGuiOverlay {
         }
 
         hoveredMapMarkerDistanceSquared = distanceSquared;
-        hoveredMapMarker = new HoveredMapMarker(Mth.floor(worldX), Mth.floor(worldZ));
+        hoveredMapMarker = new HoveredMapMarker(
+            Mth.floor(worldX), Mth.floor(worldZ), playerId);
     }
 
     private void renderHoveredMarkerCoordinates(GuiGraphics guiGraphics, MapViewport viewport) {
@@ -2938,12 +2951,24 @@ public class TacticalMapHUD implements IGuiOverlay {
             return;
         }
 
-        String text = "X: " + hoveredMapMarker.x + "  Z: " + hoveredMapMarker.z;
         var font = Minecraft.getInstance().font;
         float textScale = getMapTextScale();
         int padding = compactEmbeddedRendering ? 2 : 4;
-        int tooltipWidth = Math.round(font.width(text) * textScale) + padding * 2;
-        int tooltipHeight = Math.round(font.lineHeight * textScale) + padding * 2;
+        String coordinateText = "X: " + hoveredMapMarker.x + "  Z: " + hoveredMapMarker.z;
+        int lineHeight = Math.max(1, Math.round(font.lineHeight * textScale));
+        int lineGap = 2;
+        int iconSize = lineHeight;
+
+        // 悬停到己方玩家图标时，附加一行「小队序号 + 火力组 + 职业图标 + 名字」。
+        PlayerHoverTag tag = hoveredPlayerTag();
+        int prefixWidth = tag == null ? 0 : Math.round(font.width(tag.prefix()) * textScale);
+        int nameWidth = tag == null ? 0 : Math.round(font.width(tag.name()) * textScale);
+        int lineTwoWidth = tag == null ? 0
+            : prefixWidth + (tag.icon() != null ? iconSize + 2 : 0) + nameWidth;
+        int contentWidth = Math.max(Math.round(font.width(coordinateText) * textScale), lineTwoWidth);
+        int contentHeight = lineHeight + (tag == null ? 0 : lineHeight + lineGap);
+        int tooltipWidth = contentWidth + padding * 2;
+        int tooltipHeight = contentHeight + padding * 2;
         int minX = viewport.left;
         int maxX = Math.max(minX, viewport.right() - tooltipWidth);
         int minY = viewport.top;
@@ -2953,7 +2978,66 @@ public class TacticalMapHUD implements IGuiOverlay {
         int tooltipY = Mth.clamp((int) Math.round(markerHoverMouseY) + 10, minY, maxY);
         guiGraphics.fill(tooltipX, tooltipY, tooltipX + tooltipWidth, tooltipY + tooltipHeight, 0xEE101018);
         guiGraphics.renderOutline(tooltipX, tooltipY, tooltipWidth, tooltipHeight, 0xFFE0E0E0);
-        drawMapText(guiGraphics, text, tooltipX + padding, tooltipY + padding, 0xFFFFFFFF);
+        drawMapText(guiGraphics, coordinateText, tooltipX + padding, tooltipY + padding, 0xFFFFFFFF);
+        if (tag == null) {
+            return;
+        }
+
+        int cursor = tooltipX + padding;
+        int lineY = tooltipY + padding + lineHeight + lineGap;
+        if (!tag.prefix().isEmpty()) {
+            drawMapText(guiGraphics, tag.prefix(), cursor, lineY, 0xFFFFD24A);
+            cursor += prefixWidth;
+        }
+        if (tag.icon() != null) {
+            guiGraphics.blit(tag.icon(), cursor, lineY, 0.0F, 0.0F,
+                iconSize, iconSize, iconSize, iconSize);
+            cursor += iconSize + 2;
+        }
+        drawMapText(guiGraphics, tag.name(), cursor, lineY, 0xFFE8E8E8);
+    }
+
+    /** 悬停到的己方玩家图标信息：`prefix` 为「小队序号 + 火力组」，例如 `2A `。 */
+    private PlayerHoverTag hoveredPlayerTag() {
+        if (hoveredMapMarker == null || hoveredMapMarker.playerId == null) {
+            return null;
+        }
+        com.example.espoints.network.SyncPlayerPositionsMessage.PlayerPosition position =
+            syncedPlayerPositions.get(hoveredMapMarker.playerId);
+        if (position == null || position.getName().isEmpty()) {
+            return null;
+        }
+        StringBuilder prefix = new StringBuilder();
+        if (position.getSquadDisplayId() > 0) {
+            prefix.append(position.getSquadDisplayId());
+        }
+        prefix.append(switch (position.getFireteam()) {
+            case 0 -> "A";
+            case 1 -> "B";
+            case 2 -> "C";
+            default -> "";
+        });
+        if (prefix.length() > 0) {
+            prefix.append(' ');
+        }
+        return new PlayerHoverTag(prefix.toString(),
+            resolveClassIcon(position.getClassIcon()), position.getName());
+    }
+
+    /** 职业图标短名 → `espetro:textures/gui/roles/<slug>.png`；缺失时返回 null（不画图标）。 */
+    private static ResourceLocation resolveClassIcon(String slug) {
+        if (slug == null || slug.isEmpty()) {
+            return null;
+        }
+        return CLASS_ICON_CACHE.computeIfAbsent(slug, key -> {
+            ResourceManager resources = Minecraft.getInstance().getResourceManager();
+            if (resources == null) {
+                return Optional.empty();
+            }
+            ResourceLocation id =
+                new ResourceLocation("espetro", "textures/gui/roles/" + key + ".png");
+            return resources.getResource(id).isPresent() ? Optional.of(id) : Optional.empty();
+        }).orElse(null);
     }
 
     private void renderSelectedDeploymentFrame(GuiGraphics guiGraphics, MapViewport viewport) {
@@ -3004,13 +3088,24 @@ public class TacticalMapHUD implements IGuiOverlay {
         return progress * progress * (3.0F - 2.0F * progress);
     }
 
+    /** 悬停提示第二行的内容：`prefix` 形如 `2A `，`icon` 可为 null。 */
+    private record PlayerHoverTag(String prefix, ResourceLocation icon, String name) {
+    }
+
     private static final class HoveredMapMarker {
         private final int x;
         private final int z;
+        /** 悬停到玩家图标时记录玩家 UUID，用于在坐标下多显示一行身份信息；其它标记为 null。 */
+        private final UUID playerId;
 
         private HoveredMapMarker(int x, int z) {
+            this(x, z, null);
+        }
+
+        private HoveredMapMarker(int x, int z, UUID playerId) {
             this.x = x;
             this.z = z;
+            this.playerId = playerId;
         }
     }
 

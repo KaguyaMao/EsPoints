@@ -2033,6 +2033,7 @@ public class CapturePointManager {
         Map<String, Map<Integer, SyncPlayerPositionsMessage.PlayerPosition>>
             positionsByTeam = new HashMap<>();
         Map<String, List<SyncPlayerIdentityMessage.Identity>> identitiesByTeam = new HashMap<>();
+        Map<String, Map<Integer, Integer>> displayIdCache = new HashMap<>();
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             if (player.serverLevel() != battlefield) {
                 continue;
@@ -2049,9 +2050,6 @@ public class CapturePointManager {
             }
             syncMapDataIfPlayerTeamChanged(player, teamName);
 
-            int squadId = EspetroTeamBridge.getPlayerSquadId(player);
-            boolean squadLeader = EspetroTeamBridge.isSquadLeaderPublic(player);
-            boolean commander = EspetroTeamBridge.isCommander(player);
             int shortId = tacticalPlayerId(playerUUID);
             MapPositionSample sample = samplePlayerMapPosition(player);
             // 玩家在载具上时不参与玩家图标同步（由载具图标代表）
@@ -2064,9 +2062,7 @@ public class CapturePointManager {
             positionsByTeam.computeIfAbsent(teamName, ignored -> new HashMap<>())
                 .put(shortId, pos);
             identitiesByTeam.computeIfAbsent(teamName, ignored -> new ArrayList<>())
-                .add(new SyncPlayerIdentityMessage.Identity(
-                    shortId, playerUUID, playerName, teamName, squadId,
-                    squadLeader, commander));
+                .add(tacticalIdentity(player, shortId, teamName, displayIdCache));
         }
 
         // 服务端直接按阵营裁剪，客户端不会再收到敌方或主城玩家的位置。
@@ -2182,6 +2178,7 @@ public class CapturePointManager {
             EspetroTeamBridge.getServerPlayerTeam(player));
         Map<Integer, SyncPlayerPositionsMessage.PlayerPosition> positions = new HashMap<>();
         List<SyncPlayerIdentityMessage.Identity> identities = new ArrayList<>();
+        Map<String, Map<Integer, Integer>> displayIdCache = new HashMap<>();
         for (ServerPlayer onlinePlayer : server.getPlayerList().getPlayers()) {
             String onlineTeam = EspetroTeamBridge.canonicalizeTeamName(
                 EspetroTeamBridge.getServerPlayerTeam(onlinePlayer));
@@ -2191,19 +2188,13 @@ public class CapturePointManager {
                 continue;
             }
             UUID playerUUID = onlinePlayer.getUUID();
-            String playerName = onlinePlayer.getName().getString();
             String teamName = onlineTeam;
             MapPositionSample sample = samplePlayerMapPosition(onlinePlayer);
-            int squadId = EspetroTeamBridge.getPlayerSquadId(onlinePlayer);
-            boolean squadLeader = EspetroTeamBridge.isSquadLeaderPublic(onlinePlayer);
-            boolean commander = EspetroTeamBridge.isCommander(onlinePlayer);
 
             int shortId = tacticalPlayerId(playerUUID);
             positions.put(shortId, SyncPlayerPositionsMessage.PlayerPosition.positionOnly(
                 sample.x, sample.y, sample.z, sample.yaw, isPlayerDowned(onlinePlayer)));
-            identities.add(new SyncPlayerIdentityMessage.Identity(
-                shortId, playerUUID, playerName, teamName, squadId,
-                squadLeader, commander));
+            identities.add(tacticalIdentity(onlinePlayer, shortId, teamName, displayIdCache));
         }
 
         identities.sort(Comparator.comparingInt(SyncPlayerIdentityMessage.Identity::shortId));
@@ -2213,6 +2204,67 @@ public class CapturePointManager {
             List.of(player), tacticalPositionSession, positions);
         ModLogger.debug("已向玩家 " + player.getName().getString() + " 发送玩家位置快照，共 "
             + positions.size() + " 人");
+    }
+
+    /**
+     * 构造身份表条目。除名字/阵营/小队 ID 外，附带战术地图悬停提示需要的
+     * 小队显示序号、火力组序号与职业图标短名（Espetro 未就绪时退化为空值）。
+     */
+    private static SyncPlayerIdentityMessage.Identity tacticalIdentity(
+            ServerPlayer player, int shortId, String teamName,
+            Map<String, Map<Integer, Integer>> displayIdCache) {
+        UUID playerUUID = player.getUUID();
+        int squadId = EspetroTeamBridge.getPlayerSquadId(player);
+        boolean squadLeader = EspetroTeamBridge.isSquadLeaderPublic(player);
+        boolean commander = EspetroTeamBridge.isCommander(player);
+        int squadDisplayId = -1;
+        if (squadId >= 0 && teamName != null) {
+            Integer display = displayIdCache
+                .computeIfAbsent(teamName, CapturePointManager::squadDisplayIds)
+                .get(squadId);
+            if (display != null) {
+                squadDisplayId = display;
+            }
+        }
+        int fireteam = -1;
+        String classIcon = "";
+        String classId = "";
+        try {
+            org.espetro.team.Fireteam team = org.espetro.team.SquadManager.getInstance()
+                .getPlayerFireteam(playerUUID);
+            if (team != null) {
+                fireteam = team.index();
+            }
+            String selected = EspetroAPI.getPlayerClass(playerUUID);
+            if (selected != null && !selected.isEmpty()) {
+                classId = selected;
+                org.espetro.team.FactionDataLoader.ClassKitData kit =
+                    org.espetro.team.FactionDataProvider.getOrCreateLoader()
+                        .getClassKit(selected);
+                if (kit != null && kit.icon != null) {
+                    classIcon = kit.icon;
+                }
+            }
+        } catch (Throwable ignored) {
+            // Espetro 不可用时只是没有扩展信息，地图坐标同步不受影响。
+        }
+        return new SyncPlayerIdentityMessage.Identity(
+            shortId, playerUUID, player.getName().getString(), teamName, squadId,
+            squadLeader, commander, squadDisplayId, fireteam, classIcon, classId);
+    }
+
+    /** 阵营内「小队内部 ID → 显示序号」映射（1、2、3…）。 */
+    private static Map<Integer, Integer> squadDisplayIds(String team) {
+        Map<Integer, Integer> bySquad = new HashMap<>();
+        try {
+            for (org.espetro.team.SquadManager.SquadSnapshot snapshot
+                    : org.espetro.team.SquadManager.getInstance().getSquadSnapshots(team)) {
+                bySquad.put(snapshot.id, snapshot.displayId);
+            }
+        } catch (Throwable ignored) {
+            // Espetro 不可用时不提供序号，悬停提示退化为只显示名字。
+        }
+        return bySquad;
     }
 
     private int tacticalPlayerId(UUID playerId) {

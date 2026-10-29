@@ -60,7 +60,8 @@ public final class ClientPlayerIdentityState {
                 sample.getX(), sample.getY(), sample.getZ(),
                 identity.name(), identity.team(), sample.getYaw(),
                 identity.squadId(), identity.squadLeader(), identity.commander(),
-                sample.isDowned()));
+                sample.isDowned(), identity.squadDisplayId(), identity.fireteam(),
+                identity.classIcon(), identity.classId()));
         }
         return result;
     }

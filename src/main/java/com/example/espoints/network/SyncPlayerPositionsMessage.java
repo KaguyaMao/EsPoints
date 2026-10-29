@@ -49,6 +49,14 @@ public final class SyncPlayerPositionsMessage {
         private final boolean commander;
         /** 是否处于倒地待救援状态（服务端按实体表现判定；医疗兵地图据此换图标）。 */
         private final boolean downed;
+        /** 小队显示序号（1、2、3…；-1 表示无）。 */
+        private final int squadDisplayId;
+        /** 火力组序号：A/B/C → 0/1/2（-1 表示未分配）。 */
+        private final int fireteam;
+        /** 职业图标短名（对应 assets/espetro/textures/gui/roles/&lt;slug&gt;.png），空串表示无。 */
+        private final String classIcon;
+        /** 职业 ID，空串表示无。 */
+        private final String classId;
 
         public PlayerPosition(double x, double y, double z, String name, String teamName,
                               float yaw, int squadId, boolean squadLeader, boolean commander) {
@@ -58,6 +66,14 @@ public final class SyncPlayerPositionsMessage {
         public PlayerPosition(double x, double y, double z, String name, String teamName,
                               float yaw, int squadId, boolean squadLeader, boolean commander,
                               boolean downed) {
+            this(x, y, z, name, teamName, yaw, squadId, squadLeader, commander, downed,
+                NO_SQUAD, -1, "", "");
+        }
+
+        public PlayerPosition(double x, double y, double z, String name, String teamName,
+                              float yaw, int squadId, boolean squadLeader, boolean commander,
+                              boolean downed, int squadDisplayId, int fireteam,
+                              String classIcon, String classId) {
             this.x = x;
             this.y = y;
             this.z = z;
@@ -68,6 +84,10 @@ public final class SyncPlayerPositionsMessage {
             this.squadLeader = squadLeader;
             this.commander = commander;
             this.downed = downed;
+            this.squadDisplayId = squadDisplayId;
+            this.fireteam = fireteam;
+            this.classIcon = classIcon == null ? "" : classIcon;
+            this.classId = classId == null ? "" : classId;
         }
 
         public static PlayerPosition positionOnly(double x, double y, double z, float yaw) {
@@ -89,13 +109,27 @@ public final class SyncPlayerPositionsMessage {
         public boolean isSquadLeader() { return squadLeader; }
         public boolean isCommander() { return commander; }
         public boolean isDowned() { return downed; }
+        public int getSquadDisplayId() { return squadDisplayId; }
+        public int getFireteam() { return fireteam; }
+        public String getClassIcon() { return classIcon; }
+        public String getClassId() { return classId; }
 
         /** 复制坐标/朝向等位置字段，但换成身份表里的名字/队伍/班组信息（倒地标记原样保留）。 */
         public PlayerPosition withIdentity(String identityName, String identityTeam,
                                            int identitySquadId, boolean identitySquadLeader,
                                            boolean identityCommander) {
+            return withIdentity(identityName, identityTeam, identitySquadId,
+                identitySquadLeader, identityCommander, NO_SQUAD, -1, "", "");
+        }
+
+        public PlayerPosition withIdentity(String identityName, String identityTeam,
+                                           int identitySquadId, boolean identitySquadLeader,
+                                           boolean identityCommander, int identitySquadDisplayId,
+                                           int identityFireteam, String identityClassIcon,
+                                           String identityClassId) {
             return new PlayerPosition(x, y, z, identityName, identityTeam, yaw,
-                identitySquadId, identitySquadLeader, identityCommander, downed);
+                identitySquadId, identitySquadLeader, identityCommander, downed,
+                identitySquadDisplayId, identityFireteam, identityClassIcon, identityClassId);
         }
     }
 
