@@ -134,12 +134,29 @@ public final class EspetroTeamBridge {
         return leftTeam != null && leftTeam.equals(rightTeam);
     }
 
+    public static boolean canShareMapServer(String first, String second) {
+        return isSameTeam(first, second)
+                || first != null && second != null && second.equals(EspetroAPI.getKothAlly(first));
+    }
+
+    public static boolean canShareMapClient(String first, String second) {
+        if (isSameTeam(first, second)) return true;
+        var state = org.espetro.client.gui.KothClient.state();
+        var a = org.espetro.koth.MatchTeam.byId(first);
+        var b = org.espetro.koth.MatchTeam.byId(second);
+        return state != null && state.stage() == org.espetro.koth.KothMatch.Stage.STAGE2
+                && state.defender() >= 0 && a != null && b != null
+                && a.ordinal() != state.defender() && b.ordinal() != state.defender();
+    }
+
     public static String canonicalizeTeamName(String teamName) {
         if (teamName == null || teamName.isBlank()) {
             return null;
         }
 
         String stripped = stripMinecraftFormatting(teamName).trim();
+        var koth = org.espetro.koth.MatchTeam.byId(stripped);
+        if (koth != null) return koth.id();
         String normalized = stripped.toLowerCase(Locale.ROOT);
         if (ATTACK.equalsIgnoreCase(stripped)
                 || ATTACK_SCOREBOARD_TEAM.equals(normalized)
@@ -336,6 +353,11 @@ public final class EspetroTeamBridge {
 
     /** 服务端权威权限：指挥官、小队长、火力组组长或合法载具座位（EspetroAPI.canPlacePing）。 */
     public static boolean canPlaceTacticalMarker(ServerPlayer player) {
+        if (EspetroAPI.isKothMatchRunning()) {
+            return org.espetro.koth.KothMatch.getInstance().isCombatStage()
+                    && EspetroAPI.isPlayerVisibleOnTacticalMap(player)
+                    && !player.getPersistentData().getBoolean("realgrisly_downed");
+        }
         return player != null && EspetroAPI.canPlacePing(player);
     }
 
@@ -343,6 +365,13 @@ public final class EspetroTeamBridge {
      * 客户端粗检：无服务端玩家对象时，用 UUID 反射 canPlacePing；失败则 true 交服务端裁决。
      */
     public static boolean canPlaceTacticalMarkerClientHint(net.minecraft.world.entity.player.Player player) {
+        var koth = org.espetro.client.gui.KothClient.state();
+        if (koth != null) {
+            return player != null && koth.deployed() && player.isAlive()
+                    && (koth.stage() == org.espetro.koth.KothMatch.Stage.STAGE1
+                        || koth.stage() == org.espetro.koth.KothMatch.Stage.STAGE2);
+        }
+        if (org.espetro.client.gui.KothClient.blocksLegacyRadials()) return false;
         if (player == null) {
             return false;
         }

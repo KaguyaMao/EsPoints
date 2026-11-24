@@ -1140,6 +1140,12 @@ public class CapturePointManager {
         
         // 如果所有据点都被进攻方占领，处理批次推进或结束
         if (allCapturedByAttacker) {
+            // 通知 Espetro：该批次完成（抢滩前哨载具点解锁依赖此信号）
+            try {
+                org.espetro.api.EspetroAPI.onCaptureBatchCompleted(currentBatch, attackerTeam);
+            } catch (Throwable ignored) {
+                // 旧版 Espetro 没有该接口时忽略
+            }
             // 每完成一个批次，给进攻方增加配置的兵力
             int batchReward = Math.max(0, attackBatchCompletionReinforcement);
             if (batchReward > 0 && grantEspetroAttackReinforcement(batchReward)) {
@@ -2017,7 +2023,8 @@ public class CapturePointManager {
         Map<String, List<ServerPlayer>> recipientsByTeam = new HashMap<>();
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             if (player.serverLevel() != battlefield
-                    || !isTacticalMapSubscribed(player, currentTick)) {
+                    || !isTacticalMapSubscribed(player, currentTick)
+                    || EspetroAPI.isKothMatchRunning() && !EspetroAPI.isPlayerVisibleOnTacticalMap(player)) {
                 continue;
             }
             String team = EspetroTeamBridge.canonicalizeTeamName(
@@ -2045,7 +2052,8 @@ public class CapturePointManager {
             String playerName = player.getName().getString();
             String teamName = EspetroTeamBridge.canonicalizeTeamName(
                 EspetroTeamBridge.getServerPlayerTeam(player));
-            if (teamName == null || !recipientsByTeam.containsKey(teamName)) {
+            if (teamName == null || recipientsByTeam.keySet().stream()
+                    .noneMatch(viewer -> EspetroTeamBridge.canShareMapServer(viewer, teamName))) {
                 continue;
             }
             syncMapDataIfPlayerTeamChanged(player, teamName);
@@ -2067,10 +2075,16 @@ public class CapturePointManager {
 
         // 服务端直接按阵营裁剪，客户端不会再收到敌方或主城玩家的位置。
         for (Map.Entry<String, List<ServerPlayer>> entry : recipientsByTeam.entrySet()) {
-            List<SyncPlayerIdentityMessage.Identity> identities =
-                identitiesByTeam.getOrDefault(entry.getKey(), List.of()).stream()
+            String viewer = entry.getKey();
+            List<SyncPlayerIdentityMessage.Identity> identities = identitiesByTeam.entrySet().stream()
+                    .filter(team -> EspetroTeamBridge.canShareMapServer(viewer, team.getKey()))
+                    .flatMap(team -> team.getValue().stream())
                     .sorted(Comparator.comparingInt(SyncPlayerIdentityMessage.Identity::shortId))
                     .toList();
+            Map<Integer, SyncPlayerPositionsMessage.PlayerPosition> visiblePositions = new HashMap<>();
+            positionsByTeam.forEach((team, positions) -> {
+                if (EspetroTeamBridge.canShareMapServer(viewer, team)) visiblePositions.putAll(positions);
+            });
             int identityHash = identities.hashCode();
             if (!Objects.equals(
                     tacticalIdentityHashes.put(entry.getKey(), identityHash), identityHash)) {
@@ -2079,7 +2093,7 @@ public class CapturePointManager {
             }
             SyncPlayerPositionsMessage.sendToPlayers(
                 entry.getValue(), tacticalPositionSession,
-                positionsByTeam.getOrDefault(entry.getKey(), Map.of()));
+                visiblePositions);
         }
     }
 
@@ -2170,7 +2184,8 @@ public class CapturePointManager {
         
         ServerLevel battlefield = EspetroAPI.getActiveBattlefieldLevel(server).orElse(null);
         if (battlefield == null || player.serverLevel() != battlefield
-                || !isTacticalMapSubscribed(player, server.getTickCount())) {
+                || !isTacticalMapSubscribed(player, server.getTickCount())
+                || EspetroAPI.isKothMatchRunning() && !EspetroAPI.isPlayerVisibleOnTacticalMap(player)) {
             return;
         }
 
@@ -2182,7 +2197,7 @@ public class CapturePointManager {
         for (ServerPlayer onlinePlayer : server.getPlayerList().getPlayers()) {
             String onlineTeam = EspetroTeamBridge.canonicalizeTeamName(
                 EspetroTeamBridge.getServerPlayerTeam(onlinePlayer));
-            if (viewerTeam == null || !viewerTeam.equals(onlineTeam)
+            if (!EspetroTeamBridge.canShareMapServer(viewerTeam, onlineTeam)
                     || onlinePlayer.serverLevel() != battlefield
                     || !EspetroTeamBridge.isPlayerVisibleOnTacticalMap(onlinePlayer)) {
                 continue;
@@ -3072,14 +3087,15 @@ public class CapturePointManager {
             return;
         }
 
-        int configuredCheckInterval = Math.max(1, ModConfig.checkInterval.get());
-        if (++captureCheckTimer >= configuredCheckInterval) {
-            int elapsedTicks = captureCheckTimer;
-            captureCheckTimer = 0;
-            updateAllCapturePoints(battlefield.get(), elapsedTicks);
+        if (!EspetroAPI.isKothMatchRunning()) {
+            int configuredCheckInterval = Math.max(1, ModConfig.checkInterval.get());
+            if (++captureCheckTimer >= configuredCheckInterval) {
+                int elapsedTicks = captureCheckTimer;
+                captureCheckTimer = 0;
+                updateAllCapturePoints(battlefield.get(), elapsedTicks);
+            }
+            tickRaasTicketBleed();
         }
-
-        tickRaasTicketBleed();
 
         if (++playerPositionSyncTimer >= PLAYER_POSITION_SYNC_INTERVAL) {
             playerPositionSyncTimer = 0;
@@ -3097,6 +3113,7 @@ public class CapturePointManager {
      */
     @SubscribeEvent
     public void onPlayerDeath(net.minecraftforge.event.entity.living.LivingDeathEvent event) {
+        if (EspetroAPI.isKothMatchRunning()) return;
         // 检查是否是玩家死亡
         if (event.getEntity() instanceof ServerPlayer victim) {
             // [已禁用] 兵力扣除：玩家死亡不再扣减队伍兵力

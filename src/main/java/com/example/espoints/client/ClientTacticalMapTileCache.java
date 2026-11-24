@@ -67,6 +67,8 @@ public final class ClientTacticalMapTileCache {
     private long decodeSequence;
     private long lastDesiredPlanAt;
     private List<TacticalMapPyramidLayout.TileCoordinate> lastDesiredPlan = List.of();
+    /** 本地整图底图（{@code <游戏目录>/esworld/*.png}）；为 null 时回落到服务端瓦片。 */
+    private LocalTacticalMapSource localSource;
     private long lastDesiredPlanRevision = Long.MIN_VALUE;
     private long readinessRevision;
     private TextureEntry layerAtlas;
@@ -119,7 +121,13 @@ public final class ClientTacticalMapTileCache {
             ESPointsMod.LOGGER.info("客户端已应用战术地图 descriptor session={} {}x{} previewLevel={}",
                 normalized.session(), normalized.width(), normalized.height(),
                 normalized.maxLevel());
-            tryLoadLocalPreview(normalized);
+            localSource = LocalTacticalMapSource.open(normalized, layout);
+            if (localSource != null) {
+                // 本地底图：预览瓦片也自己切，服务端不再发任何地图数据。
+                serveLocal(preview);
+            } else {
+                tryLoadLocalPreview(normalized);
+            }
         } else {
             ESPointsMod.LOGGER.info("客户端战术地图 descriptor 已清空");
         }
@@ -298,6 +306,28 @@ public final class ClientTacticalMapTileCache {
         requests.addDesired(key);
         desiredRanks.putIfAbsent(key, desiredRanks.size());
         lastDesiredPlanAt = System.currentTimeMillis();
+        serveLocal(key);
+    }
+
+    /**
+     * 本地底图模式：直接从 {@code esworld/*.png} 切出这块瓦片并送进原有解码/上传管线。
+     * 没有本地底图时什么都不做，仍由 tickRequests 向服务端请求。
+     */
+    private void serveLocal(TacticalMapTileKey key) {
+        LocalTacticalMapSource source = localSource;
+        if (source == null || layout == null) {
+            return;
+        }
+        if (textures.get(key) != null || decoding.contains(key)) {
+            return;
+        }
+        int width = layout.tileWidth(key.level(), key.x());
+        int height = layout.tileHeight(key.level(), key.y());
+        byte[] encoded = source.tilePng(key.level(), key.x(), key.y());
+        if (encoded == null) {
+            return;
+        }
+        accept(key.session(), key.level(), key.x(), key.y(), width, height, encoded);
     }
 
     /** Render publishes an immutable ordered desire snapshot; networking runs on tick. */
@@ -343,6 +373,11 @@ public final class ClientTacticalMapTileCache {
         discardUndesiredQueuedWork();
         lastDesiredPlanAt = System.currentTimeMillis();
         tryLoadLocalTiles(ordered);
+        if (localSource != null) {
+            for (TacticalMapTileKey key : ordered) {
+                serveLocal(key);
+            }
+        }
     }
 
     /** Called from client tick; sends preview/visible/ring in render-produced order. */
@@ -438,7 +473,7 @@ public final class ClientTacticalMapTileCache {
             } else {
                 decodedUploadQueue.addLast(pending);
             }
-            ESPointsMod.LOGGER.info(
+            ESPointsMod.LOGGER.debug(
                 "客户端已收到战术地图瓦片 {} {}x{} ({} bytes, queue={})",
                 key, width, height, encoded.length, decodedUploadQueue.size());
         }
@@ -448,6 +483,10 @@ public final class ClientTacticalMapTileCache {
         descriptor = TacticalMapTileService.Descriptor.EMPTY;
         layout = null;
         generation++;
+        if (localSource != null) {
+            localSource.close();
+            localSource = null;
+        }
         releaseAll();
     }
 

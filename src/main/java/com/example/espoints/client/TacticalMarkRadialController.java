@@ -356,7 +356,8 @@ public final class TacticalMarkRadialController {
             return false;
         }
         GamePhase phase = ClientGameState.getCurrentPhase();
-        return (phase == GamePhase.DEPLOYING || phase == GamePhase.BATTLE)
+        return (phase == GamePhase.DEPLOYING || phase == GamePhase.BATTLE
+            || phase == GamePhase.KOTH_STAGE1 || phase == GamePhase.KOTH_STAGE2)
             && !net.minecraft.world.level.Level.OVERWORLD.equals(mc.level.dimension());
     }
 

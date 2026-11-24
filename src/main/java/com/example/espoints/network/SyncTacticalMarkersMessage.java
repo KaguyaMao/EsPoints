@@ -2,6 +2,7 @@ package com.example.espoints.network;
 
 import com.example.espoints.tactical.ClientTacticalMarkerState;
 import com.example.espoints.tactical.TacticalMarker;
+import com.example.espoints.tactical.TacticalMarkerManager;
 import com.example.espoints.tactical.TacticalMarkerType;
 import com.example.espoints.util.ModLogger;
 import net.minecraft.network.FriendlyByteBuf;
@@ -13,22 +14,22 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 /** 服务端向客户端同步其阵营可见的战术标点（含 y，供 3D 渲染）。 */
-public class SyncTacticalMarkersMessage {
-    private static final int MAX_MARKERS = 64;
-    private final List<TacticalMarker> markers;
+public record SyncTacticalMarkersMessage(List<TacticalMarker> markers) {
+    private static final int MAX_MARKERS = 2 * TacticalMarkerManager.MAX_MARKERS_PER_TEAM;
 
-    public SyncTacticalMarkersMessage(List<TacticalMarker> markers) {
-        this.markers = markers == null ? List.of() : List.copyOf(markers);
+    public SyncTacticalMarkersMessage {
+        markers = List.copyOf(markers);
+        if (markers.size() > MAX_MARKERS) {
+            throw new IllegalArgumentException("Invalid tactical marker count: " + markers.size());
+        }
     }
 
     public static void encode(SyncTacticalMarkersMessage message, FriendlyByteBuf buf) {
         buf.writeVarInt(message.markers.size());
         long now = System.currentTimeMillis();
-        if (!message.markers.isEmpty()) {
-            buf.writeUtf(message.markers.get(0).team(), 16);
-        }
         for (TacticalMarker marker : message.markers) {
             buf.writeUUID(marker.id());
+            buf.writeUtf(marker.team(), 16);
             buf.writeVarInt(marker.type().ordinal());
             buf.writeDouble(marker.x());
             buf.writeDouble(marker.y());
@@ -46,10 +47,10 @@ public class SyncTacticalMarkersMessage {
         if (count < 0 || count > MAX_MARKERS) {
             throw new IllegalArgumentException("Invalid tactical marker count: " + count);
         }
-        String team = count == 0 ? "" : buf.readUtf(16);
         List<TacticalMarker> markers = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             UUID id = buf.readUUID();
+            String team = buf.readUtf(16);
             TacticalMarkerType type = TacticalMarkerType.fromNetworkId(buf.readVarInt());
             double x = PacketValidation.checkedCoordinate(buf.readDouble(), "marker x");
             double y = PacketValidation.checkedCoordinate(buf.readDouble(), "marker y");

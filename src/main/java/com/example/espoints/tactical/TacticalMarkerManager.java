@@ -27,7 +27,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /** 战术标点的服务端权威状态和同阵营同步入口（含 3D 高度 y）。 */
 public final class TacticalMarkerManager {
-    private static final int MAX_MARKERS_PER_TEAM = 64;
+    public static final int MAX_MARKERS_PER_TEAM = 64;
     private static final long PLACE_COOLDOWN_MS = 400L;
     /** 反作弊：客户端 raycast 合理上限，非显示距离。 */
     private static final double MAX_PLACE_DISTANCE = 256.0D;
@@ -165,8 +165,11 @@ public final class TacticalMarkerManager {
         String team = EspetroTeamBridge.getServerPlayerTeam(player);
         List<TacticalMarker> markers = team == null
             || !EspetroAPI.isActiveBattlefield(player.serverLevel())
+            || EspetroAPI.isKothMatchRunning() && !EspetroAPI.isPlayerVisibleOnTacticalMap(player)
             ? List.of()
-            : MARKERS_BY_TEAM.getOrDefault(team, List.of());
+            : MARKERS_BY_TEAM.entrySet().stream()
+                .filter(entry -> EspetroTeamBridge.canShareMapServer(team, entry.getKey()))
+                .flatMap(entry -> entry.getValue().stream()).toList();
         NetworkHandler.INSTANCE.send(PacketDistributor.PLAYER.with(() -> player),
             new SyncTacticalMarkersMessage(markers));
     }
@@ -178,7 +181,8 @@ public final class TacticalMarkerManager {
         }
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             if (EspetroAPI.isActiveBattlefield(player.serverLevel())
-                && EspetroTeamBridge.isSameTeam(team,
+                && (!EspetroAPI.isKothMatchRunning() || EspetroAPI.isPlayerVisibleOnTacticalMap(player))
+                && EspetroTeamBridge.canShareMapServer(team,
                 EspetroTeamBridge.getServerPlayerTeam(player))) {
                 NetworkHandler.INSTANCE.send(PacketDistributor.PLAYER.with(() -> player), message);
             }

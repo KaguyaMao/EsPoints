@@ -20,6 +20,7 @@ public class ModConfig {
     public static ForgeConfigSpec.IntValue tacticalMapDiskCacheMiB;
     public static ForgeConfigSpec.IntValue tacticalMapPlayerTransferKiBps;
     public static ForgeConfigSpec.IntValue tacticalMapGlobalTransferKiBps;
+    public static ForgeConfigSpec.BooleanValue tacticalMapLocalImagesOnly;
     
     // 奖励配置
     public static ForgeConfigSpec.IntValue pointRewardInterval;
@@ -74,6 +75,9 @@ public class ModConfig {
         tacticalMapGlobalTransferKiBps = BUILDER
                 .comment("全服战术地图瓦片传输预算（KiB/s）")
                 .defineInRange("tacticalMapGlobalTransferKiBps", 4096, 256, 65536);
+        tacticalMapLocalImagesOnly = BUILDER
+                .comment("只让客户端从本地 esworld 文件夹读地图，服务端不再发送任何地图瓦片")
+                .define("tacticalMapLocalImagesOnly", true);
         BUILDER.pop();
         
         BUILDER.push("Reward Settings");

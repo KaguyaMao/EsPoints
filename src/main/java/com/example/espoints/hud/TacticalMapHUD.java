@@ -1027,7 +1027,7 @@ public class TacticalMapHUD implements IGuiOverlay {
         TacticalMarker nearest = null;
         double nearestDistanceSquared = 7.0D * 7.0D;
         for (TacticalMarker marker : visibleTacticalMarkers) {
-            if (!EspetroTeamBridge.isSameTeam(localTeam, marker.team())
+            if (!EspetroTeamBridge.canShareMapClient(localTeam, marker.team())
                     || getTacticalMarkerOpacity(marker) <= 0.0F
                     || !lastInteractiveViewport.containsWorld(marker.x(), marker.z())) {
                 continue;
@@ -1245,7 +1245,7 @@ public class TacticalMapHUD implements IGuiOverlay {
                 continue;
             }
             
-            if (!EspetroTeamBridge.isSameTeam(localTeam, pos.getTeamName())) {
+            if (!EspetroTeamBridge.canShareMapClient(localTeam, pos.getTeamName())) {
                 continue;
             }
 
@@ -1267,7 +1267,7 @@ public class TacticalMapHUD implements IGuiOverlay {
                     pos.getName(), pos.getSquadId(),
                     pos.isSquadLeader(), pos.isCommander()));
             renderMapPlayerIcon(guiGraphics, mapPosX, mapPosY, otherPlayerYaw,
-                TEAMMATE_MARKER_SIZE, teammateColor);
+                TEAMMATE_MARKER_SIZE, kothPlayerColor(pos.getTeamName(), teammateColor));
             considerMarkerHover(mapPosX, mapPosY, TEAMMATE_MARKER_SIZE,
                 otherPlayerX, otherPlayerZ, playerUUID);
         }
@@ -1298,7 +1298,7 @@ public class TacticalMapHUD implements IGuiOverlay {
                         continue;
                     }
 
-                    if (!EspetroTeamBridge.isSameTeam(localTeam, EspetroTeamBridge.getPlayerTeam(otherPlayer))) {
+                    if (!EspetroTeamBridge.canShareMapClient(localTeam, EspetroTeamBridge.getPlayerTeam(otherPlayer))) {
                         continue;
                     }
 
@@ -1538,27 +1538,33 @@ public class TacticalMapHUD implements IGuiOverlay {
 
         String localTeam = EspetroTeamBridge.getPlayerTeam(player);
 
-        // 图标旁名称会挡住底图，产品要求不再绘制。
-        renderBasesOnMap(guiGraphics, content, player, false, localTeam);
+        var koth = org.espetro.client.gui.KothClient.state();
+        if (koth != null) {
+            renderKothTargets(guiGraphics, content, koth, player.level().dimension().location().toString(), true);
+        } else {
+            // 图标旁名称会挡住底图，产品要求不再绘制。
+            renderBasesOnMap(guiGraphics, content, player, false, localTeam);
 
-        renderFobRadiiOnMap(guiGraphics, content, localTeam);
+            renderFobRadiiOnMap(guiGraphics, content, localTeam);
 
-        renderCapturePointsOnMap(guiGraphics, content, player, true);
-        // 火炮覆盖区（红边 + 红色半透明底；圆中心画火炮图标）—— 小地图与 J 菜单大地图共用此处
-        renderArtilleryZones(guiGraphics, content, mapLeft, mapTop, mapWidth, mapHeight);
+            renderCapturePointsOnMap(guiGraphics, content, player, true);
+            // 火炮覆盖区（红边 + 红色半透明底；圆中心画火炮图标）—— 小地图与 J 菜单大地图共用此处
+            renderArtilleryZones(guiGraphics, content, mapLeft, mapTop, mapWidth, mapHeight);
 
-        // 渲染己方兵站
-        renderBastionsOnMap(guiGraphics, content, player, false, localTeam);
+            // 渲染己方兵站
+            renderBastionsOnMap(guiGraphics, content, player, false, localTeam);
 
-        renderVehicleSupplyStationsOnMap(guiGraphics, content, false, localTeam);
-        // 固定武器与其它地图内容同一批绘制（在 drawRuler 之前），层级与既有图标一致。
-        renderFixedWeaponsOnMap(guiGraphics, content, localTeam);
-        renderFriendlyVehicles(guiGraphics, content, localTeam);
+            renderVehicleSupplyStationsOnMap(guiGraphics, content, false, localTeam);
+            // 固定武器与其它地图内容同一批绘制（在 drawRuler 之前），层级与既有图标一致。
+            renderFixedWeaponsOnMap(guiGraphics, content, localTeam);
+            renderFriendlyVehicles(guiGraphics, content, localTeam);
 
-        renderTacticalMarkersOnMap(guiGraphics, content, false, localTeam);
+        }
 
-        // 渲染其他玩家位置
-        renderOtherPlayersOnMap(guiGraphics, player, content, partialTick);
+        if (koth == null || koth.deployed()) {
+            renderTacticalMarkersOnMap(guiGraphics, content, false, localTeam);
+            renderOtherPlayersOnMap(guiGraphics, player, content, partialTick);
+        }
 
         // 玩家在载具上时由载具图标代表，不再单独画玩家图标
         if (player.getVehicle() == null
@@ -1596,6 +1602,93 @@ public class TacticalMapHUD implements IGuiOverlay {
         if (showInteractionChrome && !config.showGrid) {
             renderHoveredMarkerCoordinates(guiGraphics, content);
         }
+    }
+
+    /** Draws the actual KOTH map symbols with local sample coordinates and an empty base map. */
+    public void renderKothPreview(GuiGraphics graphics, int x, int y, int width, int height,
+                                  org.espetro.network.KothStatePacket state) {
+        if (width < 1 || height < 1) return;
+        var bounds = TacticalMapJsonConfig.getInstance().getBounds();
+        var view = new MapViewport(x, y, width, height, 0, 0, 512, 512, bounds);
+        graphics.enableScissor(x, y, x + width, y + height);
+        try {
+            graphics.fill(x, y, x + width, y + height, 0xFF17272B);
+            var grid = new com.example.espoints.tactical.TacticalMapGrid(-256, -256, 256, 256);
+            var gridView = new TacticalMapGridRenderer.View(x, y, width, height, -256, -256, view.scaleX, view.scaleZ);
+            TacticalMapGridRenderer.drawGrid(graphics, grid, gridView, null);
+            if (state != null && state.mapTargets() != null) {
+                renderKothTargets(graphics, view, state, state.mapTargets().dimension(), false);
+            }
+        } finally {
+            graphics.disableScissor();
+        }
+    }
+
+    private void renderKothTargets(GuiGraphics g, MapViewport view, org.espetro.network.KothStatePacket state,
+                                   String dimension, boolean hover) {
+        var targets = state.mapTargets();
+        if (targets == null || !targets.dimension().equals(dimension)
+                || state.stage() == org.espetro.koth.KothMatch.Stage.ROUND_END) return;
+        var zone = targets.zone();
+        double left = view.screenXd(zone.minX());
+        double right = view.screenXd(zone.maxX() + 1d);
+        double top = view.screenYd(zone.minZ());
+        double bottom = view.screenYd(zone.maxZ() + 1d);
+        if (right > view.left && left < view.right() && bottom > view.top && top < view.bottom()) {
+            int x = (int) Math.max(view.left, Math.floor(left));
+            int y = (int) Math.max(view.top, Math.floor(top));
+            g.fill(x, y, (int) Math.min(view.right(), Math.ceil(right)),
+                    (int) Math.min(view.bottom(), Math.ceil(bottom)), 0x2039D7EA);
+            drawClippedLine(g, left, top, right, top, 0xB839D7EA, view);
+            drawClippedLine(g, right, top, right, bottom, 0xB839D7EA, view);
+            drawClippedLine(g, right, bottom, left, bottom, 0xB839D7EA, view);
+            drawClippedLine(g, left, bottom, left, top, 0xB839D7EA, view);
+            g.drawString(Minecraft.getInstance().font, "控制区", x + 4, y + 4, 0xFF71E2EB);
+        }
+
+        if (state.stage() == org.espetro.koth.KothMatch.Stage.STAGE1) {
+            for (var tower : targets.towers()) {
+                if (tower.id().equals(state.hotTower())) {
+                    renderWorldCircle(g, view, tower.x(), tower.z(), targets.hotRadius(), 0xFFF9CB63);
+                    break;
+                }
+            }
+        }
+        for (var base : targets.bases()) {
+            if (!view.containsWorld(base.x(), base.z())) continue;
+            double x = view.screenXd(base.x());
+            double y = view.screenYd(base.z());
+            blitMapIcon(g, x, y, BASE_MARKER_SIZE, MAP_MAINSPAWN, kothColor(base.team()));
+            if (hover) considerMarkerHover(x, y, BASE_MARKER_SIZE, base.x(), base.z());
+        }
+        for (var tower : targets.towers()) {
+            if (!view.containsWorld(tower.x(), tower.z())) continue;
+            var status = state.towers().stream().filter(t -> t.id().equals(tower.id())).findFirst().orElse(null);
+            int color = status == null ? COLOR_FRIENDLY_WHITE : kothColor(status.owner());
+            double x = view.screenXd(tower.x());
+            double y = view.screenYd(tower.z());
+            blitMapIcon(g, x, y, 12, MAP_RADIO, color);
+            g.drawString(Minecraft.getInstance().font, tower.id(), (int) x + 8, (int) y - 4, color);
+            if (hover) considerMarkerHover(x, y, 12, tower.x(), tower.z());
+        }
+        if (state.stage() == org.espetro.koth.KothMatch.Stage.STAGE2 && state.coreMax() > 0
+                && view.containsWorld(targets.coreX(), targets.coreZ())) {
+            int x = (int) Math.round(view.screenXd(targets.coreX()));
+            int y = (int) Math.round(view.screenYd(targets.coreZ()));
+            int color = kothColor(state.defender());
+            g.drawString(Minecraft.getInstance().font, "◆ 核心 " + state.coreHp() + "/" + state.coreMax(), x, y, color);
+            if (hover) considerMarkerHover(x, y, 12, targets.coreX(), targets.coreZ());
+        }
+    }
+
+    private static int kothColor(int team) {
+        var teams = org.espetro.koth.MatchTeam.ALL;
+        return team < 0 || team >= teams.length ? COLOR_FRIENDLY_WHITE : 0xFF000000 | teams[team].rgb();
+    }
+
+    private static int kothPlayerColor(String team, int fallback) {
+        var faction = org.espetro.koth.MatchTeam.byId(team);
+        return faction == null ? fallback : kothColor(faction.ordinal());
     }
 
     private void renderBasesOnMap(GuiGraphics guiGraphics, MapViewport viewport, LocalPlayer player,
@@ -2070,7 +2163,7 @@ public class TacticalMapHUD implements IGuiOverlay {
     private void renderTacticalMarkersOnMap(GuiGraphics guiGraphics, MapViewport viewport,
                                             boolean showLabels, String localTeam) {
         for (TacticalMarker marker : visibleTacticalMarkers) {
-            if (!EspetroTeamBridge.isSameTeam(localTeam, marker.team())) {
+            if (!EspetroTeamBridge.canShareMapClient(localTeam, marker.team())) {
                 continue;
             }
             float opacity = getTacticalMarkerOpacity(marker);
@@ -2397,7 +2490,7 @@ public class TacticalMapHUD implements IGuiOverlay {
         }
 
         for (TacticalMarker marker : visibleTacticalMarkers) {
-            if (EspetroTeamBridge.isSameTeam(localTeam, marker.team())
+            if (EspetroTeamBridge.canShareMapClient(localTeam, marker.team())
                     && getTacticalMarkerOpacity(marker) > 0.0F) {
                 addMarkerCenter(markers, marker.x(), marker.z());
             }
@@ -2413,7 +2506,7 @@ public class TacticalMapHUD implements IGuiOverlay {
                 continue;
             }
             com.example.espoints.network.SyncPlayerPositionsMessage.PlayerPosition pos = entry.getValue();
-            if (!EspetroTeamBridge.isSameTeam(localTeam, pos.getTeamName())) {
+            if (!EspetroTeamBridge.canShareMapClient(localTeam, pos.getTeamName())) {
                 continue;
             }
             addMarkerCenter(markers, pos.getX(), pos.getZ());
@@ -3406,7 +3499,7 @@ public class TacticalMapHUD implements IGuiOverlay {
             if (!EspetroTeamBridge.isPlayerVisibleOnTacticalMap(player)) {
                 continue;
             }
-            if (!EspetroTeamBridge.isSameTeam(localTeam, EspetroTeamBridge.getPlayerTeam(player))) {
+            if (!EspetroTeamBridge.canShareMapClient(localTeam, EspetroTeamBridge.getPlayerTeam(player))) {
                 continue; // 只显示同队伍玩家
             }
             

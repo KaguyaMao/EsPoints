@@ -12,6 +12,8 @@ public record SyncFriendlyVehiclesMessage(String dimension, String team, List<Ve
     public static final int MAX_VEHICLES = 256;
     /** 编制 JSON map_icon 的文件名长度上限（正常都远小于此值）。 */
     public static final int MAX_ICON_LENGTH = 64;
+    /** 阵营标识长度上限（ATTACK/DEFEND/RED/BLUE/YELLOW 等）。 */
+    public static final int MAX_TEAM_LENGTH = 16;
     public record Vehicle(UUID id, String type, String name, double x, double z, float yaw,
                           int passengers, int squadId, boolean loaded, String mapIcon) {
         public Vehicle {
@@ -28,8 +30,10 @@ public record SyncFriendlyVehiclesMessage(String dimension, String team, List<Ve
         }
     }
     public SyncFriendlyVehiclesMessage {
-        if (dimension == null || dimension.length() > 256 || team == null
-            || !(team.equals("ATTACK") || team.equals("DEFEND")) || vehicles.size() > MAX_VEHICLES)
+        // 阵营标识由 Espetro 侧统一规范化（AAS 的 ATTACK/DEFEND、KOTH 的 RED/BLUE/YELLOW 等）。
+        // 这里只做长度与空值防御，避免新增阵营时在本构造函数里抛异常打断服务端 tick 循环。
+        if (dimension == null || dimension.length() > 256 || team == null || team.isBlank()
+            || team.length() > MAX_TEAM_LENGTH || vehicles.size() > MAX_VEHICLES)
             throw new IllegalArgumentException("Invalid vehicle frame");
         vehicles = List.copyOf(vehicles);
     }

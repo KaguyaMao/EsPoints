@@ -50,7 +50,12 @@ public final class TacticalMapTileService {
     static final String COMPLETE_MANIFEST = ".complete";
     private static final int WORK_QUEUE_CAPACITY = 512;
     private static final int MAX_SEND_ATTEMPTS_PER_TICK = 64;
-    private static final long PREVIEW_RESEND_MILLIS = 8_000L;
+    /**
+     * 预览瓦片（整张地图缩略图，单包约 270 KB）的最小重发间隔。
+     * <p>客户端掉线与该大包强相关，这里把"主动推送"和"客户端显式请求"两条路径统一限速，
+     * 避免一次会话被反复推送 1x~18x 张同样的 270 KB 包。</p>
+     */
+    private static final long PREVIEW_RESEND_MILLIS = 30_000L;
     /** 同一 descriptor 在该周期内不重复下发（自愈兜底周期）。 */
     private static final long DESCRIPTOR_RESYNC_MILLIS = 30_000L;
     private static final byte[] PNG_SIGNATURE = {
@@ -78,6 +83,8 @@ public final class TacticalMapTileService {
     private final Map<TacticalMapTileKey, Set<UUID>> waiters = new ConcurrentHashMap<>();
     private final Map<UUID, ViewportHint> playerViewports = new ConcurrentHashMap<>();
     private final Map<UUID, Long> lastPreviewEnqueueAt = new ConcurrentHashMap<>();
+    /** 该玩家上一次真正收到预览瓦片的时刻，用于给"客户端显式请求"路径也加上限速。 */
+    private final Map<UUID, Long> lastPreviewSentAt = new ConcurrentHashMap<>();
     /**
      * 已成功推送给该玩家的瓦片（玩家 → session → 键集合）。
      * <p>客户端会周期性续订（TTL 120 tick）并重发视口，"服务器主动推送"因此极易重复发送同一张瓦片；
@@ -95,6 +102,16 @@ public final class TacticalMapTileService {
 
     public static TacticalMapTileService get() {
         return INSTANCE;
+    }
+
+    /** 本地底图模式：客户端从 {@code <游戏目录>/esworld/*.png} 读整图，服务端不再发送瓦片。 */
+    public static boolean localImagesOnly() {
+        try {
+            return ModConfig.tacticalMapLocalImagesOnly == null
+                || ModConfig.tacticalMapLocalImagesOnly.get();
+        } catch (RuntimeException ignored) {
+            return true;
+        }
     }
 
     public synchronized void activate(ActiveBattlefieldSnapshot snapshot) {
@@ -158,6 +175,7 @@ public final class TacticalMapTileService {
         waiters.clear();
         playerViewports.clear();
         lastPreviewEnqueueAt.clear();
+        lastPreviewSentAt.clear();
         pushedTiles.clear();
         descriptorFingerprint.clear();
         descriptorSentAt.clear();
@@ -233,6 +251,10 @@ public final class TacticalMapTileService {
     /** Adds a key-only player waiter to the fair bounded send queue. */
     public FairTileRequestQueue.OfferResult enqueue(
             UUID playerId, long session, int level, int x, int y) {
+        if (localImagesOnly()) {
+            // 本地底图模式：瓦片一律不发，客户端自己从 esworld 切图。
+            return FairTileRequestQueue.OfferResult.GLOBAL_FULL;
+        }
         ActiveState state = active;
         if (playerId == null || state == null
             || state.descriptor.session() != session
@@ -326,6 +348,11 @@ public final class TacticalMapTileService {
         if (server == null) {
             return;
         }
+        if (localImagesOnly()) {
+            // 本地底图模式：不向任何玩家推送地图瓦片（副本在客户端 esworld 里）。
+            sendQueue.clear();
+            return;
+        }
         int attempts = Math.min(MAX_SEND_ATTEMPTS_PER_TICK, sendQueue.size());
         for (int index = 0; index < attempts; index++) {
             FairTileRequestQueue.Entry<TacticalMapTileKey> entry =
@@ -360,10 +387,25 @@ public final class TacticalMapTileService {
                 sendQueue.defer(entry);
                 continue;
             }
+            boolean previewKey = key.level() == state.descriptor.maxLevel()
+                && key.x() == 0 && key.y() == 0;
+            if (previewKey) {
+                Long sentAt = lastPreviewSentAt.get(entry.playerId());
+                if (sentAt != null
+                    && System.currentTimeMillis() - sentAt < PREVIEW_RESEND_MILLIS) {
+                    // 预览瓦片是单包 ~270 KB 的整图，短时间内重复下发与掉线强相关：
+                    // 这里在"客户端显式请求"路径上也限速，客户端会带退避地重试。
+                    removeWaiter(entry.playerId(), key);
+                    continue;
+                }
+            }
             SyncTacticalMapTileMessage.sendToPlayer(
                 player, key.session(), key.level(), key.x(), key.y(), bytes);
             markPushed(entry.playerId(), key);
-            if (key.level() == state.descriptor.maxLevel() && key.x() == 0 && key.y() == 0) {
+            if (previewKey) {
+                lastPreviewSentAt.put(entry.playerId(), System.currentTimeMillis());
+            }
+            if (previewKey) {
                 ESPointsMod.LOGGER.info("发送战术地图预览瓦片 {} -> {} ({} bytes)",
                     key, player.getGameProfile().getName(), bytes.length);
             } else {
@@ -383,6 +425,7 @@ public final class TacticalMapTileService {
         transferLimiter.removePlayer(playerId);
         playerViewports.remove(playerId);
         lastPreviewEnqueueAt.remove(playerId);
+        lastPreviewSentAt.remove(playerId);
         pushedTiles.remove(playerId);
         descriptorFingerprint.remove(playerId);
         descriptorSentAt.remove(playerId);

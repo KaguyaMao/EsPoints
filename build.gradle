@@ -129,19 +129,16 @@ mixin {
 sourceSets.main.resources { srcDir 'src/generated/resources' }
 
 repositories {
-    // 显式声明可靠的依赖源
-    // Fixed local mod artifacts must win over Maven metadata that can carry a
-    // different Forge userdev dependency into ForgeGradle's deobf transform.
-    flatDir {
-        dirs '../../Java/Projects/Espetro/build/libs',
-            '../../Java/Projects/Tetrachord-Lib/build/libs'
+    mavenLocal {
+        content {
+            includeGroup 'org.espetro'
+            includeGroup 'org.esradial'
+        }
     }
     mavenLocal {
-        // Tetrachord's published Gradle metadata contains its own Forge
-        // userdev dependency; consume the fixed sibling mod JAR instead.
-        content {
-            excludeGroup "com.hexagram2021.tetrachordlib"
-        }
+        // Use the library binary without importing its development Forge dependency.
+        metadataSources { artifact() }
+        content { includeGroup 'com.hexagram2021.tetrachordlib' }
     }
     mavenCentral() // Maven Central 仓库
     maven {
@@ -162,13 +159,6 @@ repositories {
             includeGroup "com.sighs"
         }
     }
-    maven {
-        name = "Sighs Releases"
-        url = "https://maven.sighs.cc/repository/maven-releases/"
-        content {
-            includeGroup "cc.sighs.oelib"
-        }
-    }
     // If you have mod jar dependencies in ./libs, you can declare them as a repository like so.
     // See https://docs.gradle.org/current/userguide/declaring_repositories.html#sub:flat_dir_resolver
     // flatDir {
@@ -185,17 +175,14 @@ dependencies {
     minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
     implementation fg.deobf("curse.maven:ping-wheel-734339:7409916")
     implementation fg.deobf("com.sighs:ApricityUI-forge-1.20.1:${apricityui_version}")
-    compileOnly fg.deobf("org.espetro:espetro:${espetro_version}")
-    runtimeOnly fg.deobf("org.espetro:espetro:${espetro_version}")
-    // Exact fixed-commit artifact, resolved from Maven Local or the sibling
-    // checkout flatDir so ForgeGradle can deobfuscate it normally.
+    implementation(fg.deobf("org.espetro:espetro:${espetro_version}")) { transitive = false }
+    // Exact fixed-commit artifact published to Maven Local.
     implementation(fg.deobf(
         "com.hexagram2021.tetrachordlib:tetrachordlib:${tetrachord_version}")) {
         transitive = false
     }
     // 先在 EsRadial/forge 执行 publishToMavenLocal；使用外置前置，不内嵌 JAR。
     implementation fg.deobf("org.esradial:esradial-forge-1.20.1:${esradial_version}")
-    implementation fg.deobf("cc.sighs.oelib:OELib-forge-1.20.1:${oelib_version}")
     annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
     testImplementation 'org.junit.jupiter:junit-jupiter-api:5.10.0'
     testImplementation 'org.junit.jupiter:junit-jupiter-params:5.10.0'
@@ -229,7 +216,7 @@ tasks.named('processResources', ProcessResources).configure {
             mod_id: mod_id, mod_name: mod_name, mod_license: mod_license, mod_version: mod_version,
             mod_authors: mod_authors, mod_description: mod_description, espetro_version: espetro_version,
             pingwheel_version: pingwheel_version, esradial_version: esradial_version,
-            oelib_version: oelib_version, apricityui_version: apricityui_version,
+            apricityui_version: apricityui_version,
             tetrachord_version: tetrachord_version,
     ]
     inputs.properties replaceProperties
@@ -276,6 +263,8 @@ publishing {
         }
     }
 }
+
+tasks.withType(PublishToMavenLocal).configureEach { dependsOn 'reobfJar' }
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8' // Use the UTF-8 charset for Java compilation

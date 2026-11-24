@@ -120,6 +120,13 @@ public final class EspetroBattlefieldIntegration {
     public void onGamePhaseChanged(GamePhaseChangedEvent event) {
         if (event.current() == GamePhase.DEPLOYING) {
             CapturePointManager.getInstance().onEspetroDeployingStarted();
+        } else if (event.current() == GamePhase.KOTH_STAGE2) {
+            var server = net.minecraftforge.server.ServerLifecycleHooks.getCurrentServer();
+            if (server != null) {
+                for (var player : server.getPlayerList().getPlayers()) {
+                    com.example.espoints.tactical.TacticalMarkerManager.sendTo(player);
+                }
+            }
         } else if (event.current() == GamePhase.CLEANUP) {
             CapturePointManager.getInstance().onBattlefieldCleared();
         }
