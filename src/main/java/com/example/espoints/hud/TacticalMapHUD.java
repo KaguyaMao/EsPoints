@@ -1646,11 +1646,21 @@ public class TacticalMapHUD implements IGuiOverlay {
             g.drawString(Minecraft.getInstance().font, "控制区", x + 4, y + 4, 0xFF71E2EB);
         }
 
-        if (state.stage() == org.espetro.koth.KothMatch.Stage.STAGE1) {
-            for (var tower : targets.towers()) {
-                if (tower.id().equals(state.hotTower())) {
-                    renderWorldCircle(g, view, tower.x(), tower.z(), targets.hotRadius(), 0xFFF9CB63);
-                    break;
+        if (state.stage() == org.espetro.koth.KothMatch.Stage.STAGE1 && state.hotZone() != null) {
+            var hot = state.hotZone();
+            var center = org.espetro.client.gui.KothClient.hotCenter(state);
+            renderWorldCircle(g, view, center.x, center.z, targets.hotRadius(), 0xFFF9CB63);
+            if (hot.mapLine() && hot.target() != null) {
+                double x = view.screenXd(center.x);
+                double y = view.screenYd(center.z);
+                double dx = view.screenXd(hot.target().x) - x;
+                double dy = view.screenYd(hot.target().z) - y;
+                double length = Math.hypot(dx, dy);
+                double step = Math.max(Math.max(5, length / 384), (hot.dash() + hot.gap()) * view.scaleX);
+                for (double start = 0; start < length; start += step) {
+                    double a = start / length;
+                    double b = Math.min(length, start + step * hot.dash() / (hot.dash() + hot.gap())) / length;
+                    drawClippedLine(g, x + dx * a, y + dy * a, x + dx * b, y + dy * b, 0xFFF9CB63, view);
                 }
             }
         }
