@@ -5,13 +5,13 @@ import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 
 /** High-quality pyramid downscaling followed by a deliberately mild edge sharpen. */
-final class TacticalMapImageScaler {
+public final class TacticalMapImageScaler {
     private static final double SHARPEN_AMOUNT = 0.35D;
 
     private TacticalMapImageScaler() {
     }
 
-    static BufferedImage scale(BufferedImage source, int width, int height) {
+    public static BufferedImage scale(BufferedImage source, int width, int height) {
         return sharpen(resizeBicubic(source, width, height));
     }
 

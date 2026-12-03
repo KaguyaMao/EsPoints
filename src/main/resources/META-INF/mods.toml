@@ -36,7 +36,7 @@ description='''${mod_description}'''
 [[dependencies.${mod_id}]]
     modId="espetro"
     mandatory=true
-    versionRange="[${espetro_version}]"
+    versionRange="[${espetro_version},1.2)"
     ordering="AFTER"
     side="BOTH"
 

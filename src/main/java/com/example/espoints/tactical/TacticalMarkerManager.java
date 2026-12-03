@@ -58,17 +58,37 @@ public final class TacticalMarkerManager {
 
     public static void place(ServerPlayer player, TacticalMarkerType type,
                              double x, double y, double z) {
-        placeInternal(player, type, x, y, z, false);
+        placeInternal(player, type, x, y, z, false, x, z, -1, List.of());
     }
 
     /** Ping Wheel 世界射线入口：额外校验服务端视线方向与遮挡。 */
     public static void placeFromView(ServerPlayer player, TacticalMarkerType type,
                                      double x, double y, double z) {
-        placeInternal(player, type, x, y, z, true);
+        placeInternal(player, type, x, y, z, true, x, z, -1, List.of());
     }
 
+    public static void draw(ServerPlayer player,TacticalMarkerType type,double x,double z,double endX,double endZ,int target) {
+        if (type != null && type.drawing() && type != TacticalMarkerType.FREEHAND && Math.hypot(endX-x,endZ-z)>=1)
+            placeInternal(player,type,x,0,z,false,endX,endZ,target,List.of());
+    }
+    public static void drawFreehand(ServerPlayer player,List<TacticalMarker.StrokePoint> points) {
+        if (points.size()<2 || points.size()>TacticalMarker.MAX_STROKE_POINTS) return;
+        var bounds=TacticalMapJsonConfig.getInstance().getBounds();
+        if (points.stream().anyMatch(p -> !Double.isFinite(p.x()) || !Double.isFinite(p.z())
+                || !bounds.contains(p.x(),p.z()))) return;
+        var first=points.get(0); var last=points.get(points.size()-1);
+        placeInternal(player,TacticalMarkerType.FREEHAND,first.x(),0,first.z(),false,
+            last.x(),last.z(),-1,points);
+    }
+    private static int roleSlot(ServerPlayer player) {
+        if (EspetroTeamBridge.isSquadLeaderPublic(player)) return 0;
+        var id=player.getUUID();
+        if (!EspetroAPI.isFireteamLeader(id)) return -1;
+        var group=EspetroAPI.getPlayerFireteam(id);
+        return group == org.espetro.team.Fireteam.B ? 1 : group == org.espetro.team.Fireteam.C ? 2 : -1;
+    }
     private static void placeInternal(ServerPlayer player, TacticalMarkerType type,
-                                      double x, double y, double z, boolean validateView) {
+                                      double x, double y, double z, boolean validateView, double endX, double endZ, int target, List<TacticalMarker.StrokePoint> stroke) {
         if (type == null || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
             return;
         }
@@ -117,18 +137,33 @@ public final class TacticalMarkerManager {
             return;
         }
 
+        int squad = EspetroTeamBridge.getPlayerSquadId(player);
+        int slot = type.squadOrder() ? roleSlot(player) : -1;
+        var squads = org.espetro.team.SquadManager.getInstance().getSquadSnapshots(team);
+        if (type.squadOrder() && (squad < 0 || slot < 0)
+            || type == TacticalMarkerType.FOCUS && (squad < 0 || !EspetroTeamBridge.isSquadLeaderPublic(player))
+            || type.drawing() && !bounds.contains(endX,endZ)
+            || type == TacticalMarkerType.STRATEGIC_ROUTE && (!EspetroTeamBridge.isCommander(player)
+                || squads.stream().noneMatch(s -> s.id == target))) return;
+        int display = squads.stream().filter(s -> s.id == (type == TacticalMarkerType.STRATEGIC_ROUTE ? target : squad))
+            .mapToInt(s -> s.displayId).findFirst().orElse(squad);
         LAST_PLACE_MS.put(player.getUUID(), now);
         List<TacticalMarker> markers =
             MARKERS_BY_TEAM.computeIfAbsent(team, ignored -> new ArrayList<>());
         List<UUID> removed = new ArrayList<>(1);
+        markers.removeIf(old -> {
+            boolean replace = type.squadOrder() && old.type().squadOrder() && old.ownerSquadId()==squad && old.slot()==slot
+                || type == TacticalMarkerType.STRATEGIC_ROUTE && old.type()==type && old.targetSquad()==target;
+            if (replace) removed.add(old.id());
+            return replace;
+        });
         while (markers.size() >= MAX_MARKERS_PER_TEAM) {
             removed.add(markers.remove(0).id());
         }
         TacticalMarker marker = new TacticalMarker(
             UUID.randomUUID(), type, x, y, z, team,
             player.getUUID(), player.getName().getString(), now,
-            EspetroTeamBridge.getPlayerSquadId(player),
-            EspetroTeamBridge.isCommander(player));
+            squad, EspetroTeamBridge.isCommander(player), slot, display, endX, endZ, target, stroke);
         markers.add(marker);
         sendDeltaToTeam(team, TacticalMarkerDeltaMessage.add(List.of(marker), removed));
         player.sendSystemMessage(
@@ -203,7 +238,6 @@ public final class TacticalMarkerManager {
 
     private static Map<String, List<UUID>> removeExpiredMarkers() {
         long lifetime = TacticalMapJsonConfig.getInstance().getTacticalMarkerDurationMillis();
-        long cutoff = System.currentTimeMillis() - lifetime;
         Map<String, List<UUID>> removedByTeam = new HashMap<>();
         Iterator<Map.Entry<String, List<TacticalMarker>>> iterator =
             MARKERS_BY_TEAM.entrySet().iterator();
@@ -212,8 +246,12 @@ public final class TacticalMarkerManager {
             Iterator<TacticalMarker> markers = entry.getValue().iterator();
             while (markers.hasNext()) {
                 TacticalMarker marker = markers.next();
-                if (!marker.type().isPersistentUntilRemoved()
-                    && marker.createdAtMillis() <= cutoff) {
+                var server=ESPointsMod.getServer();
+                var owner=server==null?null:server.getPlayerList().getPlayer(marker.ownerId());
+                if (System.currentTimeMillis()-marker.createdAtMillis() >= marker.type().lifetime(lifetime)
+                    || marker.type().squadOrder() && (owner==null || roleSlot(owner)!=marker.slot()
+                        || EspetroTeamBridge.getPlayerSquadId(owner)!=marker.ownerSquadId()
+                        || !EspetroTeamBridge.isSameTeam(marker.team(),EspetroTeamBridge.getServerPlayerTeam(owner)))) {
                     removedByTeam.computeIfAbsent(entry.getKey(), ignored -> new ArrayList<>())
                         .add(marker.id());
                     markers.remove();
@@ -253,7 +291,7 @@ public final class TacticalMarkerManager {
         Vec3 target = new Vec3(x, y, z);
         Vec3 delta = target.subtract(eye);
         double distance = delta.length();
-        if (distance < 0.25D || distance > MAX_PLACE_DISTANCE) {
+        if (distance < 1.0E-4D || distance > MAX_PLACE_DISTANCE) {
             return false;
         }
         Vec3 direction = delta.scale(1.0D / distance);
@@ -264,7 +302,7 @@ public final class TacticalMarkerManager {
         HitResult hit = player.serverLevel().clip(new ClipContext(
             eye,
             target.add(direction.scale(0.5D)),
-            ClipContext.Block.OUTLINE,
+            ClipContext.Block.COLLIDER,
             ClipContext.Fluid.NONE,
             player));
         return hit.getType() == HitResult.Type.MISS

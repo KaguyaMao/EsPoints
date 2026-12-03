@@ -27,7 +27,6 @@ import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.api.distmarker.OnlyIn;
 import nx.pingwheel.common.config.ClientConfig;
 import nx.pingwheel.common.core.PingController;
-import nx.pingwheel.common.math.Raycast;
 import nx.pingwheel.common.util.InputUtils;
 import org.espetro.client.gui.ClientGameState;
 import org.espetro.team.GamePhase;
@@ -69,6 +68,16 @@ public final class TacticalMarkRadialController {
         }
         initialized = true;
         registerActionsOnce();
+        try {
+            var hook=RadialMenuClientApi.class.getMethod("registerCenterPresentation",ResourceLocation.class,
+                java.util.function.Supplier.class,java.util.function.BiConsumer.class);
+            hook.invoke(null,ResourceLocation.fromNamespaceAndPath("esradial","command_root"),
+                (java.util.function.Supplier<String>) () -> {
+                    var player=Minecraft.getInstance().player;
+                    return player!=null && org.espetro.client.gui.ClientTacticalState.isLocalSquadLeader(player.getGameProfile().getName())
+                        ? "放置关注点标记" : null;
+                },null);
+        } catch(ReflectiveOperationException ignored) {}
         publishMenu();
         RadialCommandMenu.setOrder("espoints.directory.enemy", 0);
         RadialCommandMenu.setOrder("espoints.directory.orders", 200);
@@ -156,14 +165,14 @@ public final class TacticalMarkRadialController {
             boolean simpleEnemy) {
         var builder = new RadialMenuBuilder(pageId(id)).title(Component.literal(title))
             .radii(44, 96).squadLayout().animationSpeed(1.25f)
-            .ringColors(List.of("#B824292B", "#C832383A"));
+            .ringColors(List.of("#9D10151B"));
         if (id.isEmpty()) {
             builder.slot("espoints.directory.enemy", ResourceLocation.fromNamespaceAndPath("esradial", "textures/squad/radialenemyicon.png"),
                 () -> navigate.accept(pageId(simpleEnemy ? SIMPLE_ENEMY_ID : "enemy")),
                 Component.literal("敌军标记"), "#FFD5B25C", false)
                 .submenuLast().tintLast(0xFFD5B25C).sectorLast(60,30);
             var orders = List.of(TacticalMarkerType.ATTACK_HERE, TacticalMarkerType.DEFEND_HERE,
-                TacticalMarkerType.MOVE_HERE, TacticalMarkerType.OBSERVE_HERE, TacticalMarkerType.REQUEST_PICKUP);
+                TacticalMarkerType.MOVE_HERE, TacticalMarkerType.OBSERVE_HERE, TacticalMarkerType.BUILD_HERE);
             for (int i=0; i<orders.size(); i++) {
                 var type=orders.get(i);
                 builder.slot("espoints.mark."+type.name(),TacticalMarkerIcons.textureFor(type),
@@ -391,6 +400,19 @@ public final class TacticalMarkRadialController {
         return RadialMenuRegistry.getRuntimeMenu(MENU_ID) != null;
     }
 
+    static void focusFromCenter() {
+        var mc=Minecraft.getInstance();
+        if (mc.player==null || !isActiveBattlefield(mc) || !RadialMenuClientApi.isCenterHovered()
+            || RadialMenuClientApi.activeMenuId().filter(id -> id.getPath().equals("command_root")).isEmpty()
+            || !org.espetro.client.gui.ClientTacticalState.isLocalSquadLeader(mc.player.getGameProfile().getName())) return;
+        if (openingTarget==null) {
+            mc.player.displayClientMessage(Component.literal("没有指向可标记位置。"),true);
+            return;
+        }
+        placeAtLook(TacticalMarkerType.FOCUS);
+        RadialMenuClientApi.close();
+    }
+
     private static void placeAtLook(TacticalMarkerType type) {
         Minecraft mc = Minecraft.getInstance();
         if (type == null || !isActiveBattlefield(mc) || !canLocalPlace()) {
@@ -415,12 +437,14 @@ public final class TacticalMarkRadialController {
         ClientConfig pingConfig = ClientConfig.HANDLER.getConfig();
         double maxReach = Math.min(256.0D,
             Math.min(pingConfig.getRaycastDistance(), pingConfig.getPingDistance()));
-        HitResult hit = Raycast.traceDirectional(
-            look, pt, maxReach, cam.isCrouching());
+        Vec3 eye=cam.getEyePosition(pt);
+        HitResult hit = mc.level.clip(new net.minecraft.world.level.ClipContext(
+            eye,eye.add(look.scale(maxReach)),net.minecraft.world.level.ClipContext.Block.COLLIDER,
+            net.minecraft.world.level.ClipContext.Fluid.NONE,cam));
         if (hit == null || hit.getType() == HitResult.Type.MISS) {
             return;
         }
-        openingTarget = hit.getLocation().add(0, 0.25, 0);
+        openingTarget = hit.getLocation();
     }
 
 }

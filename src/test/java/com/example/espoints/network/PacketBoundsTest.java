@@ -1,7 +1,11 @@
 package com.example.espoints.network;
 
+import com.example.espoints.capturepoint.CapturePoint;
+import com.example.espoints.capturepoint.CaptureState;
+import com.example.espoints.capturepoint.DisplayState;
 import com.example.espoints.tile.TacticalMapTileService;
 import io.netty.buffer.Unpooled;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
 import org.junit.jupiter.api.Test;
 
@@ -11,6 +15,33 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PacketBoundsTest {
+    @Test
+    void captureSnapshotCarriesFlagAndViewerMarker() {
+        var snapshot = new CapturePoint.SerializableCapturePoint("据点", BlockPos.ZERO,
+            new BlockPos(1, 1, 1), 1, CaptureState.CAPTURING_DOWN, DisplayState.CAPTURING_DOWN,
+            "DEFEND", 60).withMapPresentation("pla_flag_small.png", CapturePoint.ObjectiveMarker.ATTACK);
+        FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            snapshot.toNetwork(buf);
+            var decoded = CapturePoint.SerializableCapturePoint.fromNetwork(buf);
+            assertEquals("DEFEND", decoded.ownerTeam());
+            assertEquals("pla_flag_small.png", decoded.flagImage);
+            assertEquals(CapturePoint.ObjectiveMarker.ATTACK, decoded.objectiveMarker);
+            assertEquals(60, decoded.progress);
+            assertEquals(0, buf.readableBytes());
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
+    void raisingANeutralPointDoesNotAssignItsFlagEarly() {
+        var snapshot = new CapturePoint.SerializableCapturePoint("据点", BlockPos.ZERO,
+            new BlockPos(1, 1, 1), 1, CaptureState.CAPTURING_FLAG,
+            DisplayState.CAPTURING_FLAG_SINGLE, "ATTACK", 60);
+        assertEquals("", snapshot.ownerTeam());
+    }
+
     @Test
     void rejectsOversizedCaptureListsBeforeAllocatingEntries() {
         FriendlyByteBuf capture = new FriendlyByteBuf(Unpooled.buffer());

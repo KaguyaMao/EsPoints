@@ -70,8 +70,10 @@ public class SyncCapturePointsMessage {
             try {
                 // Dedicated client state prevents integrated-server packets from
                 // mutating the authoritative server CapturePointManager.
+                ClientBattleState state = ClientBattleState.get();
+                com.example.espoints.client.CaptureVoiceFallback.observe(state, msg.capturePoints);
                 TacticalMapHUD.getInstance().syncVisibleCapturePointsFromServer(
-                    ClientBattleState.get().replaceCapturePoints(msg.capturePoints));
+                    state.replaceCapturePoints(msg.capturePoints));
             } catch (Exception e) {
                 ModLogger.syncError("Failed to handle sync message: " + e.getMessage());
                 e.printStackTrace();

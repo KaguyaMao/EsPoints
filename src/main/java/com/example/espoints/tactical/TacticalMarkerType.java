@@ -46,7 +46,21 @@ public enum TacticalMarkerType {
     OBSERVE_HERE("观察此处", 0xFFFFB52E, true, true),
     REQUEST_AMMO("请求弹药", 0xFFFFB52E, false, true),
     REQUEST_CONSTRUCTION("请求建材", 0xFFFFB52E, false, true),
-    REQUEST_PICKUP("请求接送", 0xFFFFB52E, true, true);
+    REQUEST_PICKUP("请求接送", 0xFFFFB52E, true, true),
+    BUILD_HERE("建造", 0xFF70DE82, true, true),
+    FOCUS("关注点", 0xFFFFC62E),
+    FRIENDLY_ROUTE("绘制路径", 0xFF70DE82, false, true),
+    ENEMY_ROUTE("敌军路线", 0xFFF26052, false, true),
+    FRONT_LINE("前锋线", 0xFFF26052, false, true),
+    AREA_RING("绘制圆环", 0xFFF26052, false, true),
+    STRATEGIC_ROUTE("战略箭头", 0xFFFFC62E, false, true),
+    FREEHAND("自由笔", 0xFF70DE82, false, true);
+    public boolean squadOrder() {
+        return this == ATTACK_HERE || this == DEFEND_HERE || this == MOVE_HERE
+            || this == OBSERVE_HERE || this == BUILD_HERE;
+    }
+    public boolean drawing() { return ordinal() >= FRIENDLY_ROUTE.ordinal(); }
+    public long lifetime(long standard) { return this == FOCUS ? 30_000L : persistentUntilRemoved ? Long.MAX_VALUE : standard; }
 
     private final String displayName;
     private final int color;

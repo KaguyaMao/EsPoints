@@ -4,8 +4,6 @@ import com.example.espoints.ESPointsMod;
 import com.example.espoints.capturepoint.CapturePoint;
 import com.example.espoints.client.ClientBattleState;
 import com.example.espoints.client.ClientTacticalMapTileCache;
-import com.example.espoints.client.ClientPlayerIdentityState;
-import com.example.espoints.capturepoint.DisplayState;
 import com.example.espoints.config.TacticalMapConfig;
 import com.example.espoints.config.TacticalMapJsonConfig;
 import com.example.espoints.network.SyncBastionsMessage;
@@ -25,22 +23,25 @@ import com.example.espoints.tile.TacticalMapLayerPicker;
 import com.example.espoints.tile.TacticalMapTileScreenMath;
 import com.example.espoints.tile.TacticalMapCircleMesh;
 import com.example.espoints.tile.TacticalMapLabelLayout;
-import com.example.espoints.tile.TacticalMapStaticProjection;
 import com.example.espoints.tile.TacticalMapViewportQuantizer;
 import com.example.espoints.util.EspetroTeamBridge;
 import com.example.espoints.util.ModLogger;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.BufferUploader;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.blaze3d.vertex.Tesselator;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.math.Axis;
 import net.minecraft.core.BlockPos;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.level.saveddata.maps.MapDecoration;
 import net.minecraftforge.client.gui.overlay.ForgeGui;
 import net.minecraftforge.client.gui.overlay.IGuiOverlay;
 import net.minecraftforge.client.event.InputEvent;
@@ -70,10 +71,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class TacticalMapHUD implements IGuiOverlay {
     private static final double ZOOM_FACTOR = 1.25D;
     private static final int MAP_TITLE_HEIGHT = 20;
-    private static final int EMBEDDED_MAP_TITLE_HEIGHT = 14;
     private static final float EMBEDDED_TEXT_SCALE = 0.68F;
-    private static final ResourceLocation VANILLA_MAP_ICONS =
-        ResourceLocation.withDefaultNamespace("textures/map/map_icons.png");
     private static final ResourceLocation SQUAD_HAB_ICON =
         ResourceLocation.fromNamespaceAndPath(ESPointsMod.MOD_ID, "textures/gui/squad/hab.png");
     private static final ResourceLocation SQUAD_RADIO_ICON =
@@ -130,22 +128,27 @@ public class TacticalMapHUD implements IGuiOverlay {
     private static final int LOCAL_PLAYER_MARKER_SIZE = 7;
     private static final int TEAMMATE_MARKER_SIZE = 6;
     /** 医疗兵视角：倒地队友的地图图标（256×256 源图）与上方闪烁的求援图标。 */
-    private static final ResourceLocation MAP_DOWNED_ICON = ResourceLocation.fromNamespaceAndPath(
-        ESPointsMod.MOD_ID, "textures/gui/map/incap2_256_256.png");
     private static final ResourceLocation MAP_DOWNED_REQUEST = ResourceLocation.fromNamespaceAndPath(
         ESPointsMod.MOD_ID, "textures/gui/map/request_incap_2.png");
     /** 与地图载具图标同尺寸（8×8 像素）。 */
     private static final int DOWNED_MAP_ICON_SIZE = 8;
     private static final long DOWNED_MAP_BLINK_MS = 400L;
-    private static final int CAPTURE_POINT_MARKER_SIZE = 3;
     private static final int BASTION_MARKER_SIZE = 12;
     private static final int VEHICLE_SUPPLY_STATION_MARKER_SIZE = 6;
     /** 固定武器图标尺寸（略大于补给站，低于兵站）。 */
     private static final int FIXED_WEAPON_MARKER_SIZE = 7;
     private static final int BASE_MARKER_SIZE = 7;
     // 与主基地/兵站同量级（blit 时 half = size/2，约 10–12 像素）。
-    private static final int TACTICAL_MARKER_SIZE = 10;
-    private static final int SAME_BATCH_ROUTE_COLOR = 0xCCFFD166;
+    private static final int TACTICAL_MARKER_SIZE = 8;
+    private static final float MAP_LEGEND_SCALE = 0.875F;
+    private static final int ROUTE_COLOR = 0x996C72E3;
+    private static final int SELF_MARKER_COLOR = 0xFFFFE89F;
+    private static final int VIEW_SECTOR_COLOR = 0x60FFFBEA;
+    private static final float VIEW_SECTOR_RADIUS = 48.0F;
+    private static final float VIEW_SECTOR_HALF_ANGLE = Mth.PI / 4.0F;
+    private static final int VIEW_SECTOR_ARC_STEPS = 24;
+    private static final int SQUAD_MARKER_COLOR = 0xFF71DF98;
+    private static final int TEAM_MARKER_COLOR = 0xFF75BBFF;
     private static final int SELECTED_DEPLOYMENT_FRAME_SIZE = 15;
     private static final int SELECTED_DEPLOYMENT_FRAME_MAX_SIZE = 24;
     private static final long SELECTED_DEPLOYMENT_ANIMATION_MS = 180L;
@@ -163,22 +166,13 @@ public class TacticalMapHUD implements IGuiOverlay {
     private double lastViewMaxY = 1.0D;
     private int lastViewScreenWidth = 256;
     private int lastViewScreenHeight = 256;
-    private static final int[] ROUTE_COLORS = {
-            0xFFFF5555,
-            0xFF55FF55,
-            0xFF5599FF,
-            0xFFFFFF55,
-            0xFFFF55FF,
-            0xFF55FFFF,
-            0xFFFFAA55
-    };
-    
     private boolean isMapVisible = false; // 地图是否可见
     /** 小地图开关动画：0.2 秒，从屏幕左缘滑入 / 向左滑出。 */
     private static final long MAP_SLIDE_MS = 200L;
     private long mapSlideStartMs;
     private boolean mapSlideTargetVisible;
     private double visibleWorldSpan = -1.0D;
+    private double minimapWorldSpan = -1.0D;
     /** 缩放目标跨度：visibleWorldSpan 每帧向它插值，做出丝滑的放大/缩小过渡。 */
     private double targetWorldSpan = -1.0D;
     /** 插值速度（每帧逼近目标的比例）。 */
@@ -207,10 +201,14 @@ public class TacticalMapHUD implements IGuiOverlay {
             try {
                 graphics.pose().translate(x, y, 0);
                 graphics.pose().mulPose(Axis.ZP.rotationDegrees(vehicle.yaw() + 180));
-                // 载具图标缩到原来的 1/4（12 → 3）
-                blitMapIcon(graphics, 0, 0, 3,
+                blitMapIcon(graphics, 0, 0, 8,
                     com.example.espoints.tactical.FriendlyVehicleIcons.texture(vehicle.type(), vehicle.mapIcon()),
-                    vehicle.loaded() ? COLOR_FRIENDLY_WHITE : 0x99FFFFFF);
+                    switch(vehicle.occupancy()){
+                        case SELF -> SELF_MARKER_COLOR;
+                        case SQUADMATE -> SQUAD_MARKER_COLOR;
+                        case ALLY -> TEAM_MARKER_COLOR;
+                        case EMPTY -> vehicle.loaded() ? COLOR_FRIENDLY_WHITE : 0x99FFFFFF;
+                    });
             } finally { graphics.pose().popPose(); }
             if (markerHoverEnabled && Math.hypot(markerHoverMouseX - x, markerHoverMouseY - y) < 5) {
                 String details = vehicle.name() + " · " + (vehicle.loaded()
@@ -219,13 +217,16 @@ public class TacticalMapHUD implements IGuiOverlay {
                 graphics.drawString(mc.font, details, (int)x + 10, (int)y - 5, COLOR_FRIENDLY_WHITE, true);
             }
         }
+        for(var mine:friendlyVehicleFrame.mines()){
+            if(!viewport.containsWorld(mine.x(),mine.z()))continue;
+            blitMapIcon(graphics,viewport.screenXd(mine.x()),viewport.screenYd(mine.z()),8,
+                ResourceLocation.fromNamespaceAndPath(ESPointsMod.MOD_ID,"textures/gui/mark/friendly/map_mine.png"),0xFFFFFFFF);
+        }
     }
     
     // 存储从服务端同步的玩家位置
     private final Map<UUID, com.example.espoints.network.SyncPlayerPositionsMessage.PlayerPosition> syncedPlayerPositions = new HashMap<>();
     private final Map<UUID, SmoothedPlayerMarker> smoothedPlayerMarkers = new HashMap<>();
-    private final Map<UUID, Integer> cachedPlayerColors = new HashMap<>();
-    private long cachedPlayerIdentityRevision = Long.MIN_VALUE;
     
     // 摄影机晃动相关变量
     private float prevYaw = 0.0f;
@@ -276,7 +277,6 @@ public class TacticalMapHUD implements IGuiOverlay {
     private long lastSubscriptionHeartbeatMs;
     private final TacticalMapLodPlanner mapLodPlanner = new TacticalMapLodPlanner();
     private final TacticalMapLabelLayout mapLabelLayout = new TacticalMapLabelLayout();
-    private final TacticalMapStaticProjection staticProjection = new TacticalMapStaticProjection();
     private long staticMapRevision;
     private Object lastLabelFrameKey;
     private long lastLabelLayoutMs;
@@ -340,10 +340,9 @@ public class TacticalMapHUD implements IGuiOverlay {
         mapSlideTargetVisible = isMapVisible;
         draggingMap = false;
 
-        Minecraft mc = Minecraft.getInstance();
         if (isMapVisible) {
-            TacticalMapJsonConfig config = TacticalMapJsonConfig.getInstance();
-            resetVisibleSpan(config);
+            visibleWorldSpan = minimapWorldSpan;
+            targetWorldSpan = minimapWorldSpan;
             customMapCenter = false;
             ensureTacticalMapSubscription();
         } else {
@@ -437,7 +436,7 @@ public class TacticalMapHUD implements IGuiOverlay {
 
     public void onTacticalMapConfigSynced() {
         TacticalMapJsonConfig config = TacticalMapJsonConfig.getInstance();
-        resetVisibleSpan(config);
+        ensureVisibleSpan(config, config.getBounds());
         draggingMap = false;
         customMapCenter = false;
     }
@@ -450,14 +449,14 @@ public class TacticalMapHUD implements IGuiOverlay {
         mapSlideStartMs = 0L;
         mapSlideTargetVisible = false;
         visibleWorldSpan = -1.0D;
+        minimapWorldSpan = -1.0D;
         targetWorldSpan = -1.0D;
         draggingMap = false;
         customMapCenter = false;
         lastSubscriptionHeartbeatMs = 0L;
+        rosterFrameReceived = false;
         syncedPlayerPositions.clear();
         smoothedPlayerMarkers.clear();
-        cachedPlayerColors.clear();
-        cachedPlayerIdentityRevision = Long.MIN_VALUE;
         visibleBastions = List.of();
         visibleBases = List.of();
         visibleVehicleSupplyStations = List.of();
@@ -657,6 +656,26 @@ public class TacticalMapHUD implements IGuiOverlay {
         }
     }
 
+    private static final double[] EMBEDDED_DISPLAY_OPTIONS = {1, 1, 1, 1, 1, 1, 1};
+
+    public static void setEmbeddedDisplayOption(int option, double value) {
+        if (option < 0 || option >= EMBEDDED_DISPLAY_OPTIONS.length || !Double.isFinite(value)) return;
+        EMBEDDED_DISPLAY_OPTIONS[option] = option == 6
+            ? Math.max(0.5, Math.min(2, value)) : Math.max(0, Math.min(1, value));
+    }
+
+    public static String deploymentGridAddress(double x, double z) {
+        var bounds = TacticalMapJsonConfig.getInstance().getBounds();
+        if (bounds == null || bounds.maxX <= bounds.minX || bounds.maxZ <= bounds.minZ) return "";
+        return new com.example.espoints.tactical.TacticalMapGrid(
+            bounds.minX, bounds.minZ, bounds.maxX, bounds.maxZ).address(x, z)
+            .map(com.example.espoints.tactical.TacticalMapGrid.Address::label).orElse("");
+    }
+
+    private double displayOption(int option) {
+        return compactEmbeddedRendering ? EMBEDDED_DISPLAY_OPTIONS[option] : 1.0;
+    }
+
     public void renderEmbeddedMap(GuiGraphics guiGraphics, int mapLeft, int mapTop, int mapWidth, int mapHeight, float partialTick) {
         stepZoomAnimation();
         ensureTacticalMapSubscription();
@@ -818,6 +837,7 @@ public class TacticalMapHUD implements IGuiOverlay {
             return;
         }
         zoomFromMouseWheel(event.getScrollDelta());
+        minimapWorldSpan = targetWorldSpan;
         event.setCanceled(true);
     }
 
@@ -825,7 +845,8 @@ public class TacticalMapHUD implements IGuiOverlay {
     @SubscribeEvent
     public void onScreenMouseScrolled(ScreenEvent.MouseScrolled.Pre event) {
         if (markerWheel.active()) { event.setCanceled(true); return; }
-        if (isInsideLastEmbeddedMap(event.getMouseX(), event.getMouseY())) {
+        if (!embeddedControlsOwnInput(event.getMouseX(), event.getMouseY())
+                && isInsideLastEmbeddedMap(event.getMouseX(), event.getMouseY())) {
             zoomFromMouseWheel(event.getScrollDelta());
             event.setCanceled(true);
         }
@@ -863,7 +884,15 @@ public class TacticalMapHUD implements IGuiOverlay {
 
     @SubscribeEvent
     public void onScreenMouseClicked(ScreenEvent.MouseButtonPressed.Pre event) {
-        if (markerWheel.mouse(event.getButton(), true)) { event.setCanceled(true); return; }
+        if (markerWheel.mouse(event.getButton(), true)) {
+            if (event.getButton()==GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+                draggingMap=false;
+                suppressMapDragUntilRelease=true;
+            }
+            event.setCanceled(true);
+            return;
+        }
+        if (embeddedControlsOwnInput(event.getMouseX(), event.getMouseY())) return;
         boolean insideEmbeddedMap = isInsideLastEmbeddedMap(event.getMouseX(), event.getMouseY());
         if (!insideEmbeddedMap) return;
 
@@ -912,33 +941,17 @@ public class TacticalMapHUD implements IGuiOverlay {
             return;
         }
 
-        if (event.getButton() == GLFW.GLFW_MOUSE_BUTTON_LEFT
-                && !artillerySelectionMode
-                && lastInteractiveViewport != null
-                && lastInteractiveViewport.containsScreen(event.getMouseX(), event.getMouseY())) {
-            TacticalMarker clickedMarker = findTacticalMarkerAt(event.getMouseX(), event.getMouseY());
-            if (clickedMarker != null) {
-                LocalPlayer player = Minecraft.getInstance().player;
-                if (player != null && player.getUUID().equals(clickedMarker.ownerId())) {
-                    NetworkHandler.INSTANCE.sendToServer(
-                        new RemoveTacticalMarkerMessage(clickedMarker.id()));
-                } else if (player != null) {
-                    player.displayClientMessage(Component.literal("§c只能取消自己放置的战术标点。"), true);
-                }
-                suppressMapDragUntilRelease = true;
-                draggingMap = false;
-                event.setCanceled(true);
-                return;
-            }
-        }
-
         if (event.getButton() == GLFW.GLFW_MOUSE_BUTTON_RIGHT
                 && !artillerySelectionMode
                 && lastInteractiveViewport != null
                 && lastInteractiveViewport.containsScreen(event.getMouseX(), event.getMouseY())) {
             pendingMarkerWorldX = lastInteractiveViewport.worldX(event.getMouseX());
             pendingMarkerWorldZ = lastInteractiveViewport.worldZ(event.getMouseY());
-            openMarkerMenu();
+            var view=lastInteractiveViewport;
+            markerWheel.open(pendingMarkerWorldX,pendingMarkerWorldZ,event.getMouseX(),event.getMouseY(),
+                view.left,view.top,view.right(),view.bottom(),view::worldX,view::worldZ,
+                findTacticalMarkerAt(event.getMouseX(),event.getMouseY()));
+            draggingMap=false;
             event.setCanceled(true);
         }
     }
@@ -967,12 +980,12 @@ public class TacticalMapHUD implements IGuiOverlay {
         guiGraphics.fill(mapLeft + mapWidth - 1, mapTop, mapLeft + mapWidth, mapTop + mapHeight, borderColor);
         guiGraphics.fill(mapLeft, mapTop + mapHeight - 1, mapLeft + mapWidth, mapTop + mapHeight, borderColor);
         
-        if (showInteractionChrome && title != null && !title.isBlank()) {
+        if (!compactEmbeddedRendering && showInteractionChrome && title != null && !title.isBlank()) {
             drawMapText(guiGraphics, title, mapLeft + 4,
                 mapTop + (compactEmbeddedRendering ? 3 : 5), 0xFFFFFF);
         }
 
-        if (allowMouseDrag && showInteractionChrome) {
+        if (!compactEmbeddedRendering && allowMouseDrag && showInteractionChrome) {
             renderRecenterButton(guiGraphics, mapLeft, mapTop, mapWidth);
         } else {
             clearRecenterButton();
@@ -1013,11 +1026,6 @@ public class TacticalMapHUD implements IGuiOverlay {
     public void keyMapWheel(ScreenEvent.KeyPressed.Pre event) {
         if (markerWheel.key(event.getKeyCode())) event.setCanceled(true);
     }
-    private void openMarkerMenu() {
-        draggingMap = false; suppressMapDragUntilRelease = true;
-        markerWheel.open(pendingMarkerWorldX, pendingMarkerWorldZ);
-    }
-
     private TacticalMarker findTacticalMarkerAt(double mouseX, double mouseY) {
         if (lastInteractiveViewport == null) {
             return null;
@@ -1029,11 +1037,44 @@ public class TacticalMapHUD implements IGuiOverlay {
         for (TacticalMarker marker : visibleTacticalMarkers) {
             if (!EspetroTeamBridge.isSameTeam(localTeam, marker.team())
                     || getTacticalMarkerOpacity(marker) <= 0.0F
-                    || !lastInteractiveViewport.containsWorld(marker.x(), marker.z())) {
+                    || (!marker.type().drawing() && !lastInteractiveViewport.containsWorld(marker.x(), marker.z()))) {
                 continue;
             }
+            if(marker.type()==TacticalMarkerType.STRATEGIC_ROUTE
+                && marker.targetSquad()!=org.espetro.client.gui.ClientTacticalState.getMySquadId()
+                && (player==null || !org.espetro.client.gui.ClientTacticalState.isCommander(player.getGameProfile().getName())))continue;
             double dx = mouseX - lastInteractiveViewport.screenXd(marker.x());
             double dy = mouseY - lastInteractiveViewport.screenYd(marker.z());
+            if(marker.type()==TacticalMarkerType.FREEHAND) {
+                double distance=Double.POSITIVE_INFINITY;
+                var pts=marker.stroke();
+                for(int i=1;i<pts.size();i++){
+                    var a=pts.get(i-1); var b=pts.get(i);
+                    double ax=lastInteractiveViewport.screenXd(a.x()),ay=lastInteractiveViewport.screenYd(a.z());
+                    double vx=lastInteractiveViewport.screenXd(b.x())-ax,vy=lastInteractiveViewport.screenYd(b.z())-ay;
+                    double u=Math.max(0,Math.min(1,((mouseX-ax)*vx+(mouseY-ay)*vy)/Math.max(1e-9,vx*vx+vy*vy)));
+                    distance=Math.min(distance,Math.hypot(mouseX-ax-u*vx,mouseY-ay-u*vy));
+                }
+                dx=distance;dy=0;
+            } else if(marker.type().drawing()){
+                double tailX=lastInteractiveViewport.screenXd(marker.endX()),tailY=lastInteractiveViewport.screenYd(marker.endZ());
+                double vx=tailX-lastInteractiveViewport.screenXd(marker.x());
+                double vy=tailY-lastInteractiveViewport.screenYd(marker.z());
+                double length2=vx*vx+vy*vy;
+                if(length2>0){
+                    double distance;
+                    if(marker.type()==TacticalMarkerType.AREA_RING){
+                        double worldDistance=Math.hypot(lastInteractiveViewport.worldX(mouseX)-marker.x(),
+                            lastInteractiveViewport.worldZ(mouseY)-marker.z());
+                        distance=Math.abs(worldDistance-Math.hypot(marker.endX()-marker.x(),marker.endZ()-marker.z()))
+                            * Math.min(lastInteractiveViewport.scaleX,lastInteractiveViewport.scaleZ);
+                    } else {
+                        double u=Math.max(0,Math.min(1,(dx*vx+dy*vy)/length2));
+                        distance=Math.hypot(dx-u*vx,dy-u*vy);
+                    }
+                    if(distance<Math.hypot(dx,dy)){dx=distance;dy=0;}
+                }
+            }
             double distanceSquared = dx * dx + dy * dy;
             if (distanceSquared <= nearestDistanceSquared) {
                 nearest = marker;
@@ -1168,7 +1209,24 @@ public class TacticalMapHUD implements IGuiOverlay {
      * 从服务端同步玩家位置
      * @param playerPositions 玩家位置映射
      */
+    private boolean rosterFrameReceived;
+
+    public int rosterStatus(UUID playerId) {
+        if (isDownedLocally(playerId)) return 2;
+        var mc = Minecraft.getInstance();
+        if (mc.player != null && mc.player.getUUID().equals(playerId) && mc.player.isSpectator()) return 1;
+        if (!rosterFrameReceived) return 0;
+        var sample = syncedPlayerPositions.get(playerId);
+        if (sample != null) return sample.isDowned() ? 2 : 0;
+        if (mc.level != null) {
+            var entity = mc.level.getPlayerByUUID(playerId);
+            if (entity != null && entity.isPassenger()) return 0;
+        }
+        return com.example.espoints.client.ClientPlayerIdentityState.get().isDeployed(playerId) ? 0 : 1;
+    }
+
     public void syncPlayerPositionsFromServer(Map<UUID, com.example.espoints.network.SyncPlayerPositionsMessage.PlayerPosition> playerPositions) {
+        rosterFrameReceived = true;
         this.syncedPlayerPositions.keySet().retainAll(playerPositions.keySet());
         this.smoothedPlayerMarkers.keySet().retainAll(playerPositions.keySet());
         long now = System.currentTimeMillis();
@@ -1220,7 +1278,8 @@ public class TacticalMapHUD implements IGuiOverlay {
 
         String localTeam = EspetroTeamBridge.getPlayerTeam(localPlayer);
         long renderTime = System.currentTimeMillis();
-        refreshPlayerIdentityCache();
+        var localIdentity = syncedPlayerPositions.get(localPlayer.getUUID());
+        int localSquadId = localIdentity == null ? EspetroTeamBridge.getLocalSquadId() : localIdentity.getSquadId();
         
         // 遍历从服务端同步的玩家位置
         for (Map.Entry<UUID, com.example.espoints.network.SyncPlayerPositionsMessage.PlayerPosition> entry : syncedPlayerPositions.entrySet()) {
@@ -1239,7 +1298,6 @@ public class TacticalMapHUD implements IGuiOverlay {
             }
             double otherPlayerX = smoothedMarker == null ? pos.getX() : smoothedMarker.renderX;
             double otherPlayerZ = smoothedMarker == null ? pos.getZ() : smoothedMarker.renderZ;
-            float otherPlayerYaw = smoothedMarker == null ? pos.getYaw() : smoothedMarker.renderYaw;
 
             if (!viewport.containsWorld(otherPlayerX, otherPlayerZ)) {
                 continue;
@@ -1249,25 +1307,15 @@ public class TacticalMapHUD implements IGuiOverlay {
                 continue;
             }
 
-            // 医疗兵视角：倒地队友不画普通玩家图标，改为伤员图标 + 上方闪烁的求援图标
-            if ((pos.isDowned() || isDownedLocally(playerUUID)) && org.espetro.client.ClientMedicState.isMedic()) {
-                double downedX = viewport.screenXd(otherPlayerX);
-                double downedY = viewport.screenYd(otherPlayerZ);
-                renderDownedTeammateOnMap(guiGraphics, downedX, downedY);
-                considerMarkerHover(downedX, downedY, DOWNED_MAP_ICON_SIZE,
-                    otherPlayerX, otherPlayerZ, playerUUID);
-                continue;
-            }
-
             double mapPosX = viewport.screenXd(otherPlayerX);
             double mapPosY = viewport.screenYd(otherPlayerZ);
-            // 指挥官金 / 本队队长紫 / 本队蓝 / 同阵营其它白
-            int teammateColor = cachedPlayerColors.computeIfAbsent(playerUUID, ignored ->
-                EspetroTeamBridge.getMapPlayerColor(
-                    pos.getName(), pos.getSquadId(),
-                    pos.isSquadLeader(), pos.isCommander()));
-            renderMapPlayerIcon(guiGraphics, mapPosX, mapPosY, otherPlayerYaw,
+            int teammateColor = localSquadId >= 0 && pos.getSquadId() == localSquadId
+                ? SQUAD_MARKER_COLOR : TEAM_MARKER_COLOR;
+            renderMapPlayerIcon(guiGraphics, mapPosX, mapPosY, pos.getClassIcon(),
                 TEAMMATE_MARKER_SIZE, teammateColor);
+            if ((pos.isDowned() || isDownedLocally(playerUUID)) && org.espetro.client.ClientMedicState.isMedic()) {
+                renderDownedRequest(guiGraphics, mapPosX, mapPosY);
+            }
             considerMarkerHover(mapPosX, mapPosY, TEAMMATE_MARKER_SIZE,
                 otherPlayerX, otherPlayerZ, playerUUID);
         }
@@ -1284,7 +1332,7 @@ public class TacticalMapHUD implements IGuiOverlay {
             Minecraft minecraft = Minecraft.getInstance();
             if (minecraft.level != null) {
                 for (net.minecraft.world.entity.player.Player otherPlayer : minecraft.level.players()) {
-                    if (otherPlayer == localPlayer) {
+                    if (otherPlayer == localPlayer || otherPlayer.getVehicle() != null) {
                         continue;
                     }
                     if (!EspetroTeamBridge.isPlayerVisibleOnTacticalMap(otherPlayer)) {
@@ -1302,20 +1350,17 @@ public class TacticalMapHUD implements IGuiOverlay {
                         continue;
                     }
 
-                    // 医疗兵：倒地队友换成伤员图标（本地兜底分支同样处理）
-                    if (otherPlayer.getPose() == net.minecraft.world.entity.Pose.SWIMMING
-                            && org.espetro.client.ClientMedicState.isMedic()) {
-                        renderDownedTeammateOnMap(guiGraphics,
-                            viewport.screenXd(otherPlayerX), viewport.screenYd(otherPlayerZ));
-                        continue;
-                    }
-
                     double mapPosX = viewport.screenXd(otherPlayerX);
                     double mapPosY = viewport.screenYd(otherPlayerZ);
-                    int teammateColor = EspetroTeamBridge.getMapPlayerColor(otherPlayer.getName().getString());
-                    renderMapPlayerIcon(guiGraphics, mapPosX, mapPosY,
-                        Mth.rotLerp(partialTick, otherPlayer.yRotO, otherPlayer.getYRot()),
+                    var marker = org.espetro.client.gui.ClientTacticalState.getMarker(otherPlayer.getName().getString());
+                    int teammateColor = marker != null && localSquadId >= 0 && marker.squadId() == localSquadId
+                        ? SQUAD_MARKER_COLOR : TEAM_MARKER_COLOR;
+                    renderMapPlayerIcon(guiGraphics, mapPosX, mapPosY, "",
                         TEAMMATE_MARKER_SIZE, teammateColor);
+                    if (otherPlayer.getPose() == net.minecraft.world.entity.Pose.SWIMMING
+                            && org.espetro.client.ClientMedicState.isMedic()) {
+                        renderDownedRequest(guiGraphics, mapPosX, mapPosY);
+                    }
                     considerMarkerHover(mapPosX, mapPosY, TEAMMATE_MARKER_SIZE,
                         otherPlayerX, otherPlayerZ, otherPlayer.getUUID());
                 }
@@ -1323,14 +1368,6 @@ public class TacticalMapHUD implements IGuiOverlay {
         }
     }
 
-    private void refreshPlayerIdentityCache() {
-        long revision = ClientPlayerIdentityState.get().revision();
-        if (revision != cachedPlayerIdentityRevision) {
-            cachedPlayerColors.clear();
-            cachedPlayerIdentityRevision = revision;
-        }
-    }
-    
     /**
      * 渲染鸟瞰图
      * @param guiGraphics GUI图形对象
@@ -1394,10 +1431,7 @@ public class TacticalMapHUD implements IGuiOverlay {
             drawZoneLine(graphics, xs[i], ys[i], xs[j], ys[j], ARTILLERY_BORDER, clipL, clipT, clipR, clipB);
         }
         if (zone.icon() != null) {
-            int size = 4;   // 图标为原来的 1/4
-            graphics.blit(zone.icon(),
-                (int) Math.round(centerX) - size / 2, (int) Math.round(centerY) - size / 2,
-                0, 0, size, size, size, size);
+            drawScaledMapIcon(graphics, centerX, centerY, 4, zone.icon(), 128, COLOR_FRIENDLY_WHITE);
         }
     }
 
@@ -1504,7 +1538,6 @@ public class TacticalMapHUD implements IGuiOverlay {
         Entity localBody = getMapRenderBody(player);
         double playerRenderX = Mth.lerp(partialTick, localBody.xo, localBody.getX());
         double playerRenderZ = Mth.lerp(partialTick, localBody.zo, localBody.getZ());
-        float playerRenderYaw = Mth.rotLerp(partialTick, player.yRotO, player.getYRot());
 
         MapViewport content = createViewport(config, bounds, playerRenderX, playerRenderZ,
             mapLeft, mapTop, mapWidth, mapHeight, getMapTitleHeight(showInteractionChrome));
@@ -1525,7 +1558,6 @@ public class TacticalMapHUD implements IGuiOverlay {
         mapLabelLayout.begin(overlayKey,
             new TacticalMapLabelLayout.Bounds(
                 content.left, content.top, content.right(), content.bottom()));
-        staticProjection.begin(overlayKey);
 
         guiGraphics.enableScissor(content.left, content.top, content.right(), content.bottom());
         renderMapBackground(guiGraphics, content);
@@ -1534,16 +1566,23 @@ public class TacticalMapHUD implements IGuiOverlay {
             content.viewMinX, content.viewMinZ, content.scaleX, content.scaleZ);
         var gridHover = markerHoverEnabled
             ? grid.address(gridView.worldX(markerHoverMouseX), gridView.worldZ(markerHoverMouseY)).orElse(null) : null;
-        if (config.showGrid) TacticalMapGridRenderer.drawGrid(guiGraphics, grid, gridView, gridHover);
+        if (config.showGrid) TacticalMapGridRenderer.drawGrid(guiGraphics, grid, gridView, gridHover, displayOption(4));
+
+        boolean showLocalPosition = EspetroTeamBridge.isPlayerVisibleOnTacticalMap(player)
+            && content.containsWorld(playerRenderX, playerRenderZ);
+        if (showLocalPosition) {
+            renderPlayerViewSector(guiGraphics, content.screenXd(playerRenderX), content.screenYd(playerRenderZ),
+                player.getViewYRot(partialTick));
+        }
 
         String localTeam = EspetroTeamBridge.getPlayerTeam(player);
 
         // 图标旁名称会挡住底图，产品要求不再绘制。
-        renderBasesOnMap(guiGraphics, content, player, false, localTeam);
+        if (displayOption(0) > 0) renderBasesOnMap(guiGraphics, content, player, false, localTeam);
 
-        renderFobRadiiOnMap(guiGraphics, content, localTeam);
+        if (displayOption(1) > 0) renderFobRadiiOnMap(guiGraphics, content, localTeam);
 
-        renderCapturePointsOnMap(guiGraphics, content, player, true);
+        renderCapturePointsOnMap(guiGraphics, content);
         // 火炮覆盖区（红边 + 红色半透明底；圆中心画火炮图标）—— 小地图与 J 菜单大地图共用此处
         renderArtilleryZones(guiGraphics, content, mapLeft, mapTop, mapWidth, mapHeight);
 
@@ -1555,23 +1594,21 @@ public class TacticalMapHUD implements IGuiOverlay {
         renderFixedWeaponsOnMap(guiGraphics, content, localTeam);
         renderFriendlyVehicles(guiGraphics, content, localTeam);
 
-        renderTacticalMarkersOnMap(guiGraphics, content, false, localTeam);
+        renderTacticalMarkersOnMap(guiGraphics, content, localTeam, playerRenderX, playerRenderZ);
 
         // 渲染其他玩家位置
         renderOtherPlayersOnMap(guiGraphics, player, content, partialTick);
 
         // 玩家在载具上时由载具图标代表，不再单独画玩家图标
-        if (player.getVehicle() == null
-                && EspetroTeamBridge.isPlayerVisibleOnTacticalMap(player)
-                && content.containsWorld(playerRenderX, playerRenderZ)) {
+        if (player.getVehicle() == null && showLocalPosition) {
+            var identity = syncedPlayerPositions.get(player.getUUID());
             renderMapPlayerIcon(guiGraphics, content.screenXd(playerRenderX), content.screenYd(playerRenderZ),
-                playerRenderYaw, LOCAL_PLAYER_MARKER_SIZE,
-                COLOR_FRIENDLY_WHITE);
+                identity == null ? "" : identity.getClassIcon(), LOCAL_PLAYER_MARKER_SIZE, SELF_MARKER_COLOR);
             considerMarkerHover(content.screenXd(playerRenderX), content.screenYd(playerRenderZ),
                 LOCAL_PLAYER_MARKER_SIZE, playerRenderX, playerRenderZ);
         }
 
-        renderSelectedDeploymentFrame(guiGraphics, content);
+        if (displayOption(0) > 0) renderSelectedDeploymentFrame(guiGraphics, content);
 
         // 坐标尺是本地图绘制流程里最后画的一层（仍是同一次 scissor / 同一 pose），所以压在
         // 据点 / 玩家 / 载具 / 标记 / 火炮覆盖区等全部地图内容之上，不会互相闪烁。
@@ -1614,11 +1651,8 @@ public class TacticalMapHUD implements IGuiOverlay {
                 continue;
             }
 
-            TacticalMapStaticProjection.ScreenPoint projected = staticProjection.point(
-                "base:" + base.getTeam() + ":" + pos.asLong(),
-                viewport.screenXd(pos.getX()), viewport.screenYd(pos.getZ()));
-            double mapPosX = projected.x();
-            double mapPosY = projected.y();
+            double mapPosX = viewport.screenXd(pos.getX());
+            double mapPosY = viewport.screenYd(pos.getZ());
             int size = Math.round(BASE_MARKER_SIZE * getSelectedDeploymentScale(pos.getX(), pos.getZ()));
             int baseColor = getBastionColor(localTeam, base.getTeam());
             renderBaseMarker(guiGraphics, mapPosX, mapPosY, size, baseColor, base.getYaw());
@@ -1642,6 +1676,7 @@ public class TacticalMapHUD implements IGuiOverlay {
         }
 
         for (SyncBastionsMessage.BastionInfo bastion : visibleBastions) {
+            if (displayOption(0) == 0 && (bastion.isRally() || bastion.isHab())) continue;
             if (!isVisibleTeamMarker(localTeam, bastion.getTeam())) {
                 continue;
             }
@@ -1651,15 +1686,19 @@ public class TacticalMapHUD implements IGuiOverlay {
                 continue;
             }
 
-            TacticalMapStaticProjection.ScreenPoint projected = staticProjection.point(
-                "bastion:" + bastion.getTeam() + ":" + pos.asLong(),
-                viewport.screenXd(pos.getX()), viewport.screenYd(pos.getZ()));
-            double mapPosX = projected.x();
-            double mapPosY = projected.y();
+            double mapPosX = viewport.screenXd(pos.getX());
+            double mapPosY = viewport.screenYd(pos.getZ());
             int size = Math.round(BASTION_MARKER_SIZE * getSelectedDeploymentScale(pos.getX(), pos.getZ()));
             int bastionColor = getBastionColor(localTeam, bastion.getTeam());
             renderBastionMarker(guiGraphics, mapPosX, mapPosY, size, bastionColor, bastion);
             considerMarkerHover(mapPosX, mapPosY, size, pos.getX(), pos.getZ());
+            if (compactEmbeddedRendering && displayOption(2) > 0 && bastion.isRadio()
+                    && localTeam != null && localTeam.equalsIgnoreCase(bastion.getTeam())) {
+                renderMapLabel(guiGraphics, "fob-supply:" + pos.asLong(), 3,
+                    bastion.getAmmunition() + " / " + bastion.getConstruction(),
+                    mapPosX, mapPosY, size + 2, 3, 0xFFFFFF);
+            }
+
 
             if (!showLabels) {
                 continue;
@@ -1704,11 +1743,8 @@ public class TacticalMapHUD implements IGuiOverlay {
                 continue;
             }
 
-            TacticalMapStaticProjection.ScreenPoint projected = staticProjection.point(
-                "station:" + station.getTeam() + ":" + pos.asLong(),
-                viewport.screenXd(pos.getX()), viewport.screenYd(pos.getZ()));
-            double mapPosX = projected.x();
-            double mapPosY = projected.y();
+            double mapPosX = viewport.screenXd(pos.getX());
+            double mapPosY = viewport.screenYd(pos.getZ());
             int size = Math.round(VEHICLE_SUPPLY_STATION_MARKER_SIZE
                 * getSelectedDeploymentScale(pos.getX(), pos.getZ()));
             int color = getVehicleSupplyStationColor(localTeam, station.getTeam());
@@ -1747,11 +1783,8 @@ public class TacticalMapHUD implements IGuiOverlay {
                 continue;
             }
 
-            TacticalMapStaticProjection.ScreenPoint projected = staticProjection.point(
-                "fixedweapon:" + weapon.getId() + ":" + pos.asLong(),
-                viewport.screenXd(pos.getX()), viewport.screenYd(pos.getZ()));
-            double mapPosX = projected.x();
-            double mapPosY = projected.y();
+            double mapPosX = viewport.screenXd(pos.getX());
+            double mapPosY = viewport.screenYd(pos.getZ());
             int size = Math.round(FIXED_WEAPON_MARKER_SIZE
                 * getSelectedDeploymentScale(pos.getX(), pos.getZ()));
             blitMapIcon(guiGraphics, mapPosX, mapPosY, size,
@@ -1903,44 +1936,37 @@ public class TacticalMapHUD implements IGuiOverlay {
         return r > 180 && g < 120 && b < 120;
     }
 
-    private void blitMapIcon(GuiGraphics guiGraphics, double x, double y, int size,
+    private void blitMapIcon(GuiGraphics graphics, double x, double y, int size,
                              ResourceLocation icon, int color) {
-        guiGraphics.pose().pushPose();
-        guiGraphics.pose().translate(x, y, 0.0D);
+        drawScaledMapIcon(graphics, x, y, Math.max(4, size / 2) * 2, icon, 128, color);
+    }
+
+    private void drawScaledMapIcon(GuiGraphics graphics, double x, double y, int size,
+                                   ResourceLocation icon, int textureSize, int color) {
+        graphics.flush();
+        graphics.pose().pushPose();
+        graphics.pose().translate(x, y, 0);
+        float scale = (float) (MAP_LEGEND_SCALE * displayOption(6));
+        graphics.pose().scale(scale, scale, 1);
+        graphics.pose().translate(-size / 2.0F, -size / 2.0F, 0);
+        RenderSystem.enableBlend();
+        RenderSystem.defaultBlendFunc();
+        RenderSystem.setShaderColor(((color >> 16) & 255) / 255F, ((color >> 8) & 255) / 255F,
+            (color & 255) / 255F, (color >>> 24) / 255F);
         try {
-            int half = Math.max(4, size / 2);
-            float red = ((color >> 16) & 0xFF) / 255.0F;
-            float green = ((color >> 8) & 0xFF) / 255.0F;
-            float blue = (color & 0xFF) / 255.0F;
-            float alpha = ((color >>> 24) & 0xFF) / 255.0F;
-            if (alpha <= 0.01F) {
-                alpha = 1.0F;
-            }
-            RenderSystem.setShaderColor(red, green, blue, alpha);
-            int draw = half * 2;
-            // 地图贴图统一按 128×128 源采样（旧 64 贴图会被拉伸，可接受）
-            guiGraphics.blit(icon, -half, -half, draw, draw,
-                0.0F, 0.0F, 128, 128, 128, 128);
+            graphics.blit(icon, 0, 0, size, size, 0F, 0F,
+                textureSize, textureSize, textureSize, textureSize);
         } finally {
-            RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
-            guiGraphics.pose().popPose();
+            RenderSystem.setShaderColor(1, 1, 1, 1);
+            RenderSystem.disableBlend();
+            graphics.pose().popPose();
         }
     }
 
-    /**
-     * 医疗兵专属：把倒地队友画成伤员图标，并在其上方按 400ms 间隔闪烁求援图标。
-     * 尺寸与地图载具图标一致（8×8），颜色不走队伍着色，保持原图形。
-     */
-    private void renderDownedTeammateOnMap(GuiGraphics guiGraphics, double x, double y) {
-        int size = DOWNED_MAP_ICON_SIZE;
-        int half = size / 2;
-        int drawX = (int) Math.round(x) - half;
-        int drawY = (int) Math.round(y) - half;
-        guiGraphics.blit(MAP_DOWNED_ICON, drawX, drawY, 0.0F, 0.0F,
-            size, size, 256, 256);
+    private void renderDownedRequest(GuiGraphics graphics, double x, double y) {
         if ((System.currentTimeMillis() / DOWNED_MAP_BLINK_MS) % 2L == 0L) {
-            guiGraphics.blit(MAP_DOWNED_REQUEST, drawX, drawY - size,
-                0.0F, 0.0F, size, size, 128, 128);
+            drawScaledMapIcon(graphics, x, y - DOWNED_MAP_ICON_SIZE * MAP_LEGEND_SCALE,
+                DOWNED_MAP_ICON_SIZE, MAP_DOWNED_REQUEST, 128, COLOR_FRIENDLY_WHITE);
         }
     }
 
@@ -1955,36 +1981,6 @@ public class TacticalMapHUD implements IGuiOverlay {
         boolean enemy = isEnemyTint(color);
         ResourceLocation icon = enemy ? MAP_EN_FOB : MAP_MAINSPAWN;
         blitMapIcon(guiGraphics, x, y, Math.max(size, 10), icon, enemy ? color : COLOR_FRIENDLY_WHITE);
-    }
-
-    private void renderBaseMarkerAtOrigin(GuiGraphics guiGraphics, int size, int color, float yaw) {
-        int half = Math.max(4, size / 2);
-        int inner = Math.max(2, half / 2);
-        guiGraphics.fill(-half, -half, half + 1, half + 1, 0xDD101010);
-        guiGraphics.fill(-half + 1, -half + 1, half, half, color);
-        guiGraphics.fill(-inner, -inner, inner + 1, inner + 1, 0xEE101010);
-
-        double radians = Math.toRadians(yaw);
-        int tipX = -(int) Math.round(Math.sin(radians) * half);
-        int tipY = (int) Math.round(Math.cos(radians) * half);
-        int pointerHalf = Math.max(1, size / 8);
-        guiGraphics.fill(tipX - pointerHalf, tipY - pointerHalf, tipX + pointerHalf + 1, tipY + pointerHalf + 1, 0xFFFFFFFF);
-    }
-
-    private void renderPointMarker(GuiGraphics guiGraphics, double x, double y, int size, int color) {
-        guiGraphics.pose().pushPose();
-        guiGraphics.pose().translate(x, y, 0.0D);
-        try {
-            renderPointMarkerAtOrigin(guiGraphics, size, color);
-        } finally {
-            guiGraphics.pose().popPose();
-        }
-    }
-
-    private void renderPointMarkerAtOrigin(GuiGraphics guiGraphics, int size, int color) {
-        int half = Math.max(1, size / 2);
-        guiGraphics.fill(-half, -half, half + 1, half + 1, 0xDD101010);
-        guiGraphics.fill(-half + 1, -half + 1, half, half, color);
     }
 
     private void renderMapLabel(GuiGraphics guiGraphics, String id, int priority,
@@ -2021,7 +2017,7 @@ public class TacticalMapHUD implements IGuiOverlay {
         if (!showInteractionChrome) {
             return 0;
         }
-        return compactEmbeddedRendering ? EMBEDDED_MAP_TITLE_HEIGHT : MAP_TITLE_HEIGHT;
+        return compactEmbeddedRendering ? 0 : MAP_TITLE_HEIGHT;
     }
 
     private float getMapTextScale() {
@@ -2067,65 +2063,92 @@ public class TacticalMapHUD implements IGuiOverlay {
         return getTeamRelativeColor(localTeam, markerTeam);
     }
 
-    private void renderTacticalMarkersOnMap(GuiGraphics guiGraphics, MapViewport viewport,
-                                            boolean showLabels, String localTeam) {
-        for (TacticalMarker marker : visibleTacticalMarkers) {
-            if (!EspetroTeamBridge.isSameTeam(localTeam, marker.team())) {
-                continue;
+    private void renderTacticalMarkersOnMap(GuiGraphics g, MapViewport v,String team,double selfX,double selfZ) {
+        var state=Minecraft.getInstance();
+        int squad=org.espetro.client.gui.ClientTacticalState.getMySquadId();
+        int group=org.espetro.client.gui.ClientTacticalState.getMyFireteam();
+        var bounds=TacticalMapJsonConfig.getInstance().getBounds();
+        var grid=new com.example.espoints.tactical.TacticalMapGrid(bounds.minX,bounds.minZ,bounds.maxX,bounds.maxZ);
+        for(var marker:visibleTacticalMarkers) {
+            if(!EspetroTeamBridge.isSameTeam(team,marker.team()))continue;
+            float opacity=getTacticalMarkerOpacity(marker); if(opacity<=0)continue;
+            double x=v.screenXd(marker.x()),y=v.screenYd(marker.z());
+            int color=withOpacity(marker.colorFor(squad),opacity);
+            if(marker.type().drawing()){
+                if(marker.type()==TacticalMarkerType.STRATEGIC_ROUTE && marker.targetSquad()!=squad
+                    && (state.player==null || !org.espetro.client.gui.ClientTacticalState.isCommander(state.player.getGameProfile().getName())))continue;
+                drawMapGeometry(g,v,marker,x,y,color); continue;
             }
-            float opacity = getTacticalMarkerOpacity(marker);
-            if (opacity <= 0.0F) {
-                continue;
+            if(marker.linksTo(squad,group))
+                com.example.espoints.client.MapStrokePainter.line(g,v.screenXd(selfX),v.screenYd(selfZ),x,y,color);
+            if(!v.containsWorld(marker.x(),marker.z()))continue;
+            if(com.example.espoints.tactical.TacticalMarkerIcons.isEnemyUnit(marker.type()))color=withOpacity(0xFFFFFFFF,opacity);
+            boolean focus=marker.type()==TacticalMarkerType.FOCUS;
+            if(focus) color = TacticalMarkerType.FOCUS.getColor();
+            renderTacticalMarkerIcon(g,x,y,marker.type(),color);
+            considerMarkerHover(x,y,TACTICAL_MARKER_SIZE,marker.x(),marker.z());
+            if(focus || marker.type().squadOrder()){
+                String number=Integer.toString(marker.displaySquad());
+                if(marker.displaySquad()>=0)
+                    drawHalfMarkerLabel(g,number,x,y+(focus?-2.25:4),focus?0xFFFFFFFF:color);
+                if(focus) grid.address(marker.x(),marker.z()).ifPresent(addr ->
+                    drawHalfMarkerLabel(g,addr.label(),x,y+5,0xFFFFFFFF));
             }
-            if (!viewport.containsWorld(marker.x(), marker.z())) {
-                continue;
-            }
-            double mapX = viewport.screenXd(marker.x());
-            double mapY = viewport.screenYd(marker.z());
-            // 敌方单位：贴图已是红色，用白色 tint 避免叠色发暗；指令标用类型色
-            int baseColor = switch (marker.type()) {
-                case ATTACK_HERE -> TacticalMarkerType.ATTACK_HERE.getColor();
-                case DEFEND_HERE -> TacticalMarkerType.DEFEND_HERE.getColor();
-                case ENEMY_INFANTRY, ENEMY_TANK, ENEMY_IFV,
-                     ENEMY_LIGHT_VEHICLE, ENEMY_HELICOPTER -> COLOR_FRIENDLY_WHITE;
-                default -> com.example.espoints.tactical.TacticalMarkerIcons.isEnemyUnit(marker.type())
-                    ? COLOR_FRIENDLY_WHITE : marker.type().getColor();
-            };
-            int fadedColor = withOpacity(baseColor, opacity);
-            renderTacticalMarkerIcon(guiGraphics, mapX, mapY, marker.type(), fadedColor);
-            considerMarkerHover(mapX, mapY, TACTICAL_MARKER_SIZE, marker.x(), marker.z());
-            renderTacticalMarkerAnnotation(guiGraphics, marker, mapX, mapY, fadedColor, opacity);
         }
     }
 
-    private void renderTacticalMarkerAnnotation(GuiGraphics guiGraphics, TacticalMarker marker,
-                                                double mapX, double mapY, int fadedColor, float opacity) {
-        TacticalMarkerType type = marker.type();
-        if (type != TacticalMarkerType.ATTACK_HERE && type != TacticalMarkerType.DEFEND_HERE) {
+    private void drawHalfMarkerLabel(GuiGraphics g,String value,double x,double y,int color) {
+        g.pose().pushPose();
+        try {
+            g.pose().translate(x,y,0);
+            g.pose().scale(.5f,.5f,1);
+            g.drawCenteredString(Minecraft.getInstance().font,value,0,0,color);
+        } finally { g.pose().popPose(); }
+    }
+
+    private void drawMapGeometry(GuiGraphics g,MapViewport v,TacticalMarker marker,double x,double y,int color){
+        if(marker.type()==TacticalMarkerType.FREEHAND) {
+            com.example.espoints.client.MapStrokePainter.paint(g,marker.stroke().stream()
+                .map(p -> new com.example.espoints.client.MapStrokePainter.Point(v.screenXd(p.x()),v.screenYd(p.z()))).toList(),color);
             return;
         }
-        int offset = TACTICAL_MARKER_SIZE / 2 + 3;
-        if (marker.ownerCommander()) {
-            int gold = withOpacity(0xFFFFC766, opacity);
-            int r = Math.max(1, Math.round(1.5F * getMapTextScale()));
-            int cx = (int) Math.round(mapX + offset);
-            int cy = (int) Math.round(mapY - 1);
-            guiGraphics.fill(cx - r, cy - r, cx + r + 1, cy + r + 1, gold);
+        double ex=v.screenXd(marker.endX()),ey=v.screenYd(marker.endZ());
+        if(marker.type()==TacticalMarkerType.AREA_RING){
+            double radius=Math.hypot(marker.endX()-marker.x(),marker.endZ()-marker.z());
+            double rx=Math.abs(v.screenXd(marker.x()+radius)-x), ry=Math.abs(v.screenYd(marker.z()+radius)-y);
+            double px=x+rx,py=y;
+            for(int i=1;i<=64;i++){ double a=i*Math.PI/32,nx=x+rx*Math.cos(a),ny=y+ry*Math.sin(a);
+                drawClippedLine(g,px,py,nx,ny,color,v);px=nx;py=ny; }
             return;
         }
-        if (marker.ownerSquadId() > 0) {
-            renderMapLabel(guiGraphics, "tactical:" + marker.id(), 4,
-                String.valueOf(marker.ownerSquadId()), mapX, mapY,
-                offset, -3, fadedColor);
+        double angle=Math.atan2(ey-y,ex-x);
+        drawClippedLine(g,x,y,ex,ey,color,v);
+        if(marker.type()==TacticalMarkerType.FRONT_LINE){
+            int n=Math.max(1,Math.min(85,(int)(Math.hypot(ex-x,ey-y)/12)));
+            for(int i=0;i<n;i++){
+                double u=(i+.5)/n,sx=x+(ex-x)*u,sy=y+(ey-y)*u,dx=4*Math.cos(angle),dy=4*Math.sin(angle);
+                drawClippedLine(g,sx-dx,sy-dy,sx+dy,sy-dx,color,v);
+                drawClippedLine(g,sx+dy,sy-dx,sx+dx,sy+dy,color,v);
+            }
+            return;
+        }
+        for(double offset:new double[]{-.55,.55})
+            drawClippedLine(g,ex,ey,ex-8*Math.cos(angle+offset),ey-8*Math.sin(angle+offset),color,v);
+        if(v.containsWorld(marker.x(),marker.z())){
+            int xx=(int)x,yy=(int)y;g.fill(xx-2,yy-2,xx+3,yy+3,color);
+            if(marker.type()==TacticalMarkerType.STRATEGIC_ROUTE)
+                drawHalfMarkerLabel(g,Integer.toString(marker.displaySquad()),xx,yy-5,color);
         }
     }
 
     private float getTacticalMarkerOpacity(TacticalMarker marker) {
+        if (marker.type()==TacticalMarkerType.FOCUS)
+            return System.currentTimeMillis()-marker.createdAtMillis()<30_000 ? 1 : 0;
         if (marker.type().isPersistentUntilRemoved()) {
             return 1.0F;
         }
         TacticalMapJsonConfig config = TacticalMapJsonConfig.getInstance();
-        long duration = config.getTacticalMarkerDurationMillis();
+        long duration = marker.type().lifetime(config.getTacticalMarkerDurationMillis());
         long remaining = duration - Math.max(0L, System.currentTimeMillis() - marker.createdAtMillis());
         if (remaining <= 0L) {
             return 0.0F;
@@ -2156,122 +2179,56 @@ public class TacticalMapHUD implements IGuiOverlay {
      * @param alpha 透明度
      * @param player 本地玩家
      */
-    private void renderCapturePointsOnMap(GuiGraphics guiGraphics, MapViewport viewport, LocalPlayer player,
-                                          boolean showLabels) {
-        int markerSize = CAPTURE_POINT_MARKER_SIZE;
-        int labelOffset = markerSize / 2 + 3;
-
-        // 遍历所有据点
-        for (CapturePoint point : allPoints) {
-            // 计算据点中心坐标
-            double pointCenterX = (point.getPos1().getX() + point.getPos2().getX()) / 2.0;
-            double pointCenterZ = (point.getPos1().getZ() + point.getPos2().getZ()) / 2.0;
-
-            TacticalMapStaticProjection.ScreenPoint projected = staticProjection.point(
-                "capture:" + point.getName(),
-                viewport.screenXd(pointCenterX), viewport.screenYd(pointCenterZ));
-            double mapPosX = projected.x();
-            double mapPosY = projected.y();
-            // 根据据点状态获取颜色
-            int pointColor = getStatusColor(point);
-            
-            // 渲染据点中心方块
-            renderPointMarker(guiGraphics, mapPosX, mapPosY, markerSize, pointColor);
-            considerMarkerHover(mapPosX, mapPosY, markerSize, pointCenterX, pointCenterZ);
-
-            if (!showLabels) {
-                renderPointBoundary(guiGraphics, point, viewport);
-                continue;
-            }
-
-            // 渲染据点名称
-            renderMapLabel(guiGraphics, "capture:" + point.getName(), 2,
-                point.getName(), mapPosX, mapPosY, labelOffset, -6, 0xFFFFFF);
-            
-            // 渲染据点边界，传入网格边界参数，确保据点范围限制在网格内
-            renderPointBoundary(guiGraphics, point, viewport);
-        }
-
-        renderBatchRoutes(guiGraphics, viewport);
-    }
-
-    private void renderBatchRoutes(GuiGraphics guiGraphics, MapViewport viewport) {
+    private void renderCapturePointsOnMap(GuiGraphics graphics, MapViewport viewport) {
         CapturePoint previous = null;
         for (CapturePoint point : allPoints) {
-            if (previous != null) {
-                boolean newBatch = previous.getBatch() != point.getBatch();
-                int color = newBatch ? ROUTE_COLORS[0] : SAME_BATCH_ROUTE_COLOR;
-                drawRouteLine(guiGraphics, previous, point, color, viewport);
+            if (previous != null && displayOption(5) > 0) {
+                drawObjectiveRoute(graphics, previous, point, viewport);
             }
             previous = point;
         }
+
+        for (CapturePoint point : allPoints) {
+            double worldX = objectiveX(point);
+            double worldZ = objectiveZ(point);
+            double x = viewport.screenXd(worldX);
+            double y = viewport.screenYd(worldZ);
+            CapturePointPresentation.drawMapMarker(graphics, point, x, y);
+            CapturePointPresentation.drawMapName(graphics, point.getName(),
+                x, y - CapturePointPresentation.MAP_DIAMETER / 2.0 - 5);
+            considerMarkerHover(x, y, CapturePointPresentation.MAP_DIAMETER,
+                worldX, worldZ);
+        }
     }
 
-    private void drawRouteLine(GuiGraphics guiGraphics, CapturePoint from, CapturePoint to,
-                               int color, MapViewport viewport) {
-        double fromX = (from.getPos1().getX() + from.getPos2().getX()) / 2.0D;
-        double fromZ = (from.getPos1().getZ() + from.getPos2().getZ()) / 2.0D;
-        double toX = (to.getPos1().getX() + to.getPos2().getX()) / 2.0D;
-        double toZ = (to.getPos1().getZ() + to.getPos2().getZ()) / 2.0D;
-        drawClippedLine(guiGraphics, viewport.screenXd(fromX), viewport.screenYd(fromZ),
-            viewport.screenXd(toX), viewport.screenYd(toZ), color, viewport);
+    private static double objectiveX(CapturePoint point) {
+        return (point.getPos1().getX() + point.getPos2().getX()) / 2.0;
     }
-    
-    /**
-     * 渲染据点边界
-     * @param guiGraphics GUI图形对象
-     * @param point 据点对象
-     * @param playerX 玩家X坐标
-     * @param playerZ 玩家Z坐标
-     * @param playerMapX 玩家在地图上的X坐标
-     * @param playerMapY 玩家在地图上的Y坐标
-     * @param scaleX X轴缩放比例
-     * @param scaleY Y轴缩放比例
-     * @param mapLeft 地图左上角X坐标
-     * @param mapTop 地图左上角Y坐标
-     * @param mapRight 地图右下角X坐标
-     * @param mapBottom 地图右下角Y坐标
-     * @param alpha 透明度
-     */
-    private void renderPointBoundary(GuiGraphics guiGraphics, CapturePoint point, MapViewport viewport) {
-        // 计算据点边界坐标
-        int minX = Math.min(point.getPos1().getX(), point.getPos2().getX());
-        int maxX = Math.max(point.getPos1().getX(), point.getPos2().getX());
-        int minZ = Math.min(point.getPos1().getZ(), point.getPos2().getZ());
-        int maxZ = Math.max(point.getPos1().getZ(), point.getPos2().getZ());
 
-        if (maxX < viewport.viewMinX || minX > viewport.viewMaxX
-                || maxZ < viewport.viewMinZ || minZ > viewport.viewMaxZ) {
+    private static double objectiveZ(CapturePoint point) {
+        return (point.getPos1().getZ() + point.getPos2().getZ()) / 2.0;
+    }
+
+    private void drawObjectiveRoute(GuiGraphics graphics, CapturePoint from, CapturePoint to, MapViewport viewport) {
+        double x = viewport.screenXd(objectiveX(from));
+        double y = viewport.screenYd(objectiveZ(from));
+        double dx = viewport.screenXd(objectiveX(to)) - x;
+        double dy = viewport.screenYd(objectiveZ(to)) - y;
+        double length = Math.hypot(dx, dy);
+        if (length == 0) {
             return;
         }
-
-        int leftX = Mth.clamp(viewport.screenX(minX), viewport.left, viewport.right() - 1);
-        int rightX = Mth.clamp(viewport.screenX(maxX), viewport.left, viewport.right() - 1);
-        int topY = Mth.clamp(viewport.screenY(minZ), viewport.top, viewport.bottom() - 1);
-        int bottomY = Mth.clamp(viewport.screenY(maxZ), viewport.top, viewport.bottom() - 1);
-
-        // 根据据点状态获取颜色
-        int boundaryColor = (getStatusColor(point) & 0x80FFFFFF); // 半透明
-
-        if (leftX > rightX) {
-            int tmp = leftX;
-            leftX = rightX;
-            rightX = tmp;
-        }
-        if (topY > bottomY) {
-            int tmp = topY;
-            topY = bottomY;
-            bottomY = tmp;
-        }
-
-        if (leftX < rightX) {
-            guiGraphics.fill(leftX, topY, rightX + 1, topY + 1, boundaryColor);
-            guiGraphics.fill(leftX, bottomY, rightX + 1, bottomY + 1, boundaryColor);
-        }
-        if (topY < bottomY) {
-            guiGraphics.fill(leftX, topY, leftX + 1, bottomY + 1, boundaryColor);
-            guiGraphics.fill(rightX, topY, rightX + 1, bottomY + 1, boundaryColor);
-        }
+        float pixel = (float) (1.0 / Minecraft.getInstance().getWindow().getGuiScale());
+        int edge = ROUTE_COLOR & 0x00FFFFFF;
+        int routeColor = edge | ((int) Math.round((ROUTE_COLOR >>> 24) * displayOption(5)) << 24);
+        graphics.pose().pushPose();
+        graphics.pose().translate(x, y, 0);
+        graphics.pose().mulPose(Axis.ZP.rotation((float) Math.atan2(dy, dx)));
+        graphics.pose().scale((float) length, pixel, 1);
+        // Two one-pixel alpha ramps give the line one pixel of integrated coverage.
+        graphics.fillGradient(0, -1, 1, 0, edge, routeColor);
+        graphics.fillGradient(0, 0, 1, 1, routeColor, edge);
+        graphics.pose().popPose();
     }
 
     private MapViewport createViewport(TacticalMapJsonConfig config,
@@ -2480,8 +2437,14 @@ public class TacticalMapHUD implements IGuiOverlay {
         boolean leftPressed = GLFW.glfwGetMouseButton(window, GLFW.GLFW_MOUSE_BUTTON_LEFT) == GLFW.GLFW_PRESS;
         double mouseX = getGuiMouseX(mc);
         double mouseY = getGuiMouseY(mc);
-        boolean insideMap = viewport.containsScreen(mouseX, mouseY);
+        boolean insideMap = viewport.containsScreen(mouseX, mouseY) && !embeddedControlsOwnInput(mouseX, mouseY);
         boolean insideRecenterButton = isInsideLastRecenterButton(mouseX, mouseY);
+
+        if (markerWheel.active()) {
+            draggingMap = false;
+            suppressMapDragUntilRelease = leftPressed;
+            return;
+        }
 
         if (suppressMapDragUntilRelease) {
             draggingMap = false;
@@ -2531,6 +2494,22 @@ public class TacticalMapHUD implements IGuiOverlay {
 
     private double getGuiMouseY(Minecraft mc) {
         return mc.mouseHandler.ypos() * mc.getWindow().getGuiScaledHeight() / mc.getWindow().getScreenHeight();
+    }
+
+    private static java.lang.reflect.Method embeddedInputBlocker;
+
+    private boolean embeddedControlsOwnInput(double x, double y) {
+        Object screen = Minecraft.getInstance().screen;
+        if (screen == null || screen != lastEmbeddedMapScreen
+                || !screen.getClass().getName().equals("org.espetro.client.gui.UnifiedDeployScreen")) return false;
+        try {
+            if (embeddedInputBlocker == null) {
+                embeddedInputBlocker = screen.getClass().getMethod("blocksTacticalMapInput", double.class, double.class);
+            }
+            return (boolean) embeddedInputBlocker.invoke(screen, x, y);
+        } catch (ReflectiveOperationException ignored) {
+            return false;
+        }
     }
 
     private boolean isInsideLastEmbeddedMap(double mouseX, double mouseY) {
@@ -2719,43 +2698,41 @@ public class TacticalMapHUD implements IGuiOverlay {
         RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
     }
 
-    /**
-     * 使用原版地图玩家标识（map_icons.png / {@link MapDecoration.Type#PLAYER}）。
-     * <p>
-     * 朝向：贴图尖端默认朝屏幕上方（-Y）。MC 的 yaw=0 为南方（+Z，地图下方），
-     * 因此旋转角为 {@code yaw + 180}，与历史正确实现及原版地图观感一致。
-     * 颜色通过 shader tint 乘到白底图标上（小队/指挥官色）。
-     */
-    private void renderMapPlayerIcon(GuiGraphics guiGraphics, double centerX, double centerY,
-                                     float yaw, int size, int color) {
-        MapDecoration.Type type = MapDecoration.Type.PLAYER;
-        int icon = type.getIcon();
-        int u = (icon % 16) * 8;
-        int v = (icon / 16) * 8;
-        float scale = Mth.clamp(size, 6, 28) / 8.0F;
+    private static void renderPlayerViewSector(GuiGraphics graphics, double x, double y, float yawDegrees) {
+        // South (+Z) is down on this map. The fan uses the same pose and scissor as the player icon.
+        float yaw = yawDegrees * Mth.DEG_TO_RAD;
+        float centerX = (float) x;
+        float centerY = (float) y;
+        int red = (VIEW_SECTOR_COLOR >>> 16) & 0xFF;
+        int green = (VIEW_SECTOR_COLOR >>> 8) & 0xFF;
+        int blue = VIEW_SECTOR_COLOR & 0xFF;
+        int alpha = VIEW_SECTOR_COLOR >>> 24;
+        var pose = graphics.pose().last().pose();
 
-        int argb = color;
-        if (((argb >>> 24) & 0xFF) < 8) {
-            argb |= 0xFF000000;
+        graphics.flush();
+        RenderSystem.enableBlend();
+        RenderSystem.defaultBlendFunc();
+        RenderSystem.setShader(GameRenderer::getPositionColorShader);
+        var buffer = Tesselator.getInstance().getBuilder();
+        buffer.begin(VertexFormat.Mode.TRIANGLE_FAN, DefaultVertexFormat.POSITION_COLOR);
+        buffer.vertex(pose, centerX, centerY, 0).color(red, green, blue, alpha).endVertex();
+        for (int i = VIEW_SECTOR_ARC_STEPS; i >= 0; i--) {
+            float angle = yaw + Mth.lerp((float) i / VIEW_SECTOR_ARC_STEPS,
+                -VIEW_SECTOR_HALF_ANGLE, VIEW_SECTOR_HALF_ANGLE);
+            buffer.vertex(pose, centerX - Mth.sin(angle) * VIEW_SECTOR_RADIUS,
+                centerY + Mth.cos(angle) * VIEW_SECTOR_RADIUS, 0).color(red, green, blue, 0).endVertex();
         }
-        float red = ((argb >> 16) & 0xFF) / 255.0F;
-        float green = ((argb >> 8) & 0xFF) / 255.0F;
-        float blue = (argb & 0xFF) / 255.0F;
-        float alpha = ((argb >>> 24) & 0xFF) / 255.0F;
+        BufferUploader.drawWithShader(buffer.end());
+        RenderSystem.disableBlend();
+    }
 
-        guiGraphics.pose().pushPose();
-        try {
-            guiGraphics.pose().translate(centerX, centerY, 200.0F);
-            // 关键：原先缺 +180 会导致朝向与实际面对方向相反
-            guiGraphics.pose().mulPose(Axis.ZP.rotationDegrees(yaw + 180.0F));
-            guiGraphics.pose().scale(scale, scale, 1.0F);
-            RenderSystem.setShaderColor(red, green, blue, alpha);
-            guiGraphics.blit(VANILLA_MAP_ICONS, -4, -4, 8, 8,
-                (float) u, (float) v, 8, 8, 128, 128);
-        } finally {
-            RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
-            guiGraphics.pose().popPose();
+    private void renderMapPlayerIcon(GuiGraphics graphics, double x, double y,
+                                     String classIcon, int size, int color) {
+        ResourceLocation icon = displayOption(3) == 0 ? MAP_SOLDIER : resolveClassIcon(classIcon);
+        if (icon == null) {
+            icon = resolveClassIcon("rank_basicprivate");
         }
+        drawScaledMapIcon(graphics, x, y, size, icon == null ? MAP_SOLDIER : icon, 128, color);
     }
 
     private void renderTacticalMarkerIcon(GuiGraphics guiGraphics, double x, double y,
@@ -2869,12 +2846,6 @@ public class TacticalMapHUD implements IGuiOverlay {
         } finally {
             guiGraphics.pose().popPose();
         }
-    }
-
-    private void resetVisibleSpan(TacticalMapJsonConfig config) {
-        TacticalMapJsonConfig.TacticalMapBounds bounds = getCurrentBounds(config);
-        visibleWorldSpan = wholeMapSpan(bounds);
-        targetWorldSpan = visibleWorldSpan;
     }
 
     private void ensureVisibleSpan(TacticalMapJsonConfig config, TacticalMapJsonConfig.TacticalMapBounds bounds) {
@@ -3029,7 +3000,7 @@ public class TacticalMapHUD implements IGuiOverlay {
 
     /** 职业图标短名 → `espetro:textures/gui/roles/<slug>.png`；缺失时返回 null（不画图标）。 */
     private static ResourceLocation resolveClassIcon(String slug) {
-        if (slug == null || slug.isEmpty()) {
+        if (slug == null || !slug.matches("[a-z0-9][a-z0-9_/-]*")) {
             return null;
         }
         return CLASS_ICON_CACHE.computeIfAbsent(slug, key -> {
@@ -3058,6 +3029,7 @@ public class TacticalMapHUD implements IGuiOverlay {
         int half = frameSize / 2;
         guiGraphics.pose().pushPose();
         guiGraphics.pose().translate(x, y, 0.0D);
+        guiGraphics.pose().scale(MAP_LEGEND_SCALE, MAP_LEGEND_SCALE, 1);
         try {
             guiGraphics.renderOutline(-half, -half, frameSize, frameSize, 0xFFFFFFFF);
             guiGraphics.renderOutline(-half + 1, -half + 1, frameSize - 2, frameSize - 2, 0xFFFFFFFF);
@@ -3324,53 +3296,6 @@ public class TacticalMapHUD implements IGuiOverlay {
         }
     }
 
-    /**
-     * 根据显示状态获取对应颜色
-     * @param point 据点对象
-     * @param alpha 透明度
-     * @return 对应的颜色值（ARGB格式）
-     */
-    private int getStatusColor(CapturePoint point) {
-        DisplayState displayState = point.getDisplayState();
-        int baseColor = 0;
-        
-        switch (displayState) {
-            case NEUTRAL:
-                baseColor = 0xFFAAAAAA; // 灰色 - 中立状态
-                break;
-                
-            case CAPTURING_FLAG_SINGLE:
-                baseColor = 0xFFFFFF00; // 黄色 - 单人升旗状态
-                break;
-                
-            case CAPTURING_CONTESTED_MULTI:
-                baseColor = 0xFFFF8000; // 橙色 - 争夺中升旗状态
-                break;
-                
-            case CONTESTED_MULTI:
-                baseColor = 0xFFFF8000; // 橙色 - 争夺状态
-                break;
-                
-            case CAPTURING_DOWN:
-                baseColor = 0xFFFF0000; // 红色 - 降旗状态
-                break;
-                
-            case CAPTURED:
-                // 检查当前玩家是否属于占领者
-                if (isFriendlyCapture(point)) {
-                    baseColor = 0xFF55FF55; // 绿色 - 友方占领
-                } else {
-                    baseColor = 0xFFFF5555; // 红色 - 敌方占领
-                }
-                break;
-                
-            default:
-                baseColor = 0xFFAAAAAA; // 默认灰色
-        }
-        
-        return baseColor;
-    }
-    
     /**
      * 渲染队伍玩家列表
      * @param guiGraphics GUI图形对象
@@ -3661,25 +3586,6 @@ public class TacticalMapHUD implements IGuiOverlay {
                 y += sy;
             }
         }
-    }
-    
-    /**
-     * 检查占领是否为友方
-     * @param point 据点对象
-     * @return 如果是友方占领返回true，否则返回false
-     */
-    private boolean isFriendlyCapture(CapturePoint point) {
-        Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null) {
-            return false;
-        }
-        
-        String captorName = point.getCaptorName();
-        if (captorName.isEmpty()) {
-            return false;
-        }
-        
-        return EspetroTeamBridge.isSameTeam(EspetroTeamBridge.getPlayerTeam(mc.player), captorName);
     }
     
     /**

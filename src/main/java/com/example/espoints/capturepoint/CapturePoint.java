@@ -26,6 +26,9 @@ public class CapturePoint {
     private String captorName;           // 占领者名称
     private int progress;                // 占领进度 (0-100)
     private double preciseProgress;      // 按 elapsed tick 积分，避免短检查间隔加速
+    private int progressArrows;
+    private String flagImage = "";
+    private ObjectiveMarker objectiveMarker = ObjectiveMarker.NONE;
     private long capturedStateStartTime; // 已占领状态开始时间（用于进度恢复）
     
     // 边界坐标（预计算以提高性能）
@@ -107,6 +110,7 @@ public class CapturePoint {
         if (elapsedTicks < 0) {
             throw new IllegalArgumentException("elapsedTicks must not be negative");
         }
+        progressArrows = 0;
         try {
             ModLogger.debug("更新据点 " + name + " 状态，当前状态: " + state + ", 玩家数量: " + playersInPoint.size());
             
@@ -355,8 +359,14 @@ public class CapturePoint {
     }
 
     private void changeProgress(int direction, int elapsedTicks) {
+        double previous = preciseProgress;
         setPreciseProgress(CaptureProgressIntegrator.advance(
             preciseProgress, direction, elapsedTicks));
+        if (elapsedTicks > 0 && preciseProgress != previous) {
+            double baseStep = CaptureProgressIntegrator.LEGACY_PROGRESS_PER_40_TICKS * elapsedTicks / 40.0D;
+            int count = Math.max(1, Math.min(4, (int) Math.round(Math.abs(preciseProgress - previous) / baseStep)));
+            progressArrows = direction * count;
+        }
     }
 
     private void setPreciseProgress(double value) {
@@ -433,6 +443,19 @@ public class CapturePoint {
     }
     public int getProgress() { return progress; }
     public void setProgress(int progress) { setPreciseProgress(progress); }
+    public String getOwnerTeam() { return ownerTeam(state, captorName); }
+    public int getProgressArrows() { return progressArrows; }
+    public String getFlagImage() { return flagImage; }
+    public ObjectiveMarker getObjectiveMarker() { return objectiveMarker; }
+
+    public enum ObjectiveMarker { NONE, ATTACK, DEFEND, LOCKED }
+
+    private static String ownerTeam(CaptureState state, String captor) {
+        return switch (state) {
+            case CAPTURED, CAPTURING_DOWN, CONTESTED -> captor;
+            default -> "";
+        };
+    }
     
     /**
      * 获取据点信息字符串
@@ -463,10 +486,21 @@ public class CapturePoint {
         public final DisplayState displayState;
         public final String captorName;
         public final int progress;
+        public final int progressArrows;
+        public final String flagImage;
+        public final ObjectiveMarker objectiveMarker;
         
         public SerializableCapturePoint(String name, BlockPos pos1, BlockPos pos2, int batch,
                                       CaptureState state, DisplayState displayState, 
                                       String captorName, int progress) {
+            this(name, pos1, pos2, batch, state, displayState, captorName, progress,
+                0, "", ObjectiveMarker.NONE);
+        }
+
+        private SerializableCapturePoint(String name, BlockPos pos1, BlockPos pos2, int batch,
+                                         CaptureState state, DisplayState displayState, String captorName,
+                                         int progress, int progressArrows, String flagImage,
+                                         ObjectiveMarker objectiveMarker) {
             this.name = name;
             this.pos1 = pos1;
             this.pos2 = pos2;
@@ -475,6 +509,18 @@ public class CapturePoint {
             this.displayState = displayState;
             this.captorName = captorName;
             this.progress = progress;
+            this.progressArrows = progressArrows;
+            this.flagImage = flagImage;
+            this.objectiveMarker = objectiveMarker;
+        }
+
+        public String ownerTeam() {
+            return CapturePoint.ownerTeam(state, captorName);
+        }
+
+        public SerializableCapturePoint withMapPresentation(String flag, ObjectiveMarker marker) {
+            return new SerializableCapturePoint(name, pos1, pos2, batch, state, displayState, captorName,
+                progress, marker == ObjectiveMarker.LOCKED ? 0 : progressArrows, flag, marker);
         }
         
         /**
@@ -500,8 +546,14 @@ public class CapturePoint {
                 String captorName = buf.readUtf(32);
                 int progress = buf.readVarInt();
                 validateNetworkFields(name, pos1, pos2, batch, captorName, progress);
-                
-                return new SerializableCapturePoint(name, pos1, pos2, batch, state, displayState, captorName, progress);
+                int arrows = buf.readByte();
+                if (Math.abs(arrows) > 4) {
+                    throw new IllegalArgumentException("Invalid capture progress arrows");
+                }
+                String flagImage = buf.readUtf(96);
+                ObjectiveMarker marker = buf.readEnum(ObjectiveMarker.class);
+                return new SerializableCapturePoint(name, pos1, pos2, batch, state, displayState,
+                    captorName, progress, arrows, flagImage, marker);
             } catch (Exception e) {
                 ModLogger.error("从网络数据包读取据点信息时发生异常: " + e.getMessage());
                 throw new IllegalArgumentException("无法解码据点信息", e);
@@ -525,6 +577,9 @@ public class CapturePoint {
             buf.writeByte(displayState.ordinal());
             buf.writeUtf(captorName, 32);
             buf.writeVarInt(progress);
+            buf.writeByte(progressArrows);
+            buf.writeUtf(flagImage, 96);
+            buf.writeEnum(objectiveMarker);
         }
 
         private static void validateNetworkFields(
@@ -546,7 +601,8 @@ public class CapturePoint {
      */
     public SerializableCapturePoint toSerializable() {
         return new SerializableCapturePoint(
-            name, pos1, pos2, batch, state, displayState, captorName, progress
+            name, pos1, pos2, batch, state, displayState, captorName, progress,
+            progressArrows, flagImage, objectiveMarker
         );
     }
     
@@ -559,6 +615,9 @@ public class CapturePoint {
         this.state = serializable.state;
         this.displayState = serializable.displayState;
         this.captorName = serializable.captorName;
+        this.progressArrows = serializable.progressArrows;
+        this.flagImage = serializable.flagImage;
+        this.objectiveMarker = serializable.objectiveMarker;
         setPreciseProgress(serializable.progress);
     }
 }

@@ -22,6 +22,16 @@ import org.lwjgl.glfw.GLFW;
 @OnlyIn(Dist.CLIENT)
 @Mod.EventBusSubscriber(modid = ESPointsMod.MOD_ID, value = Dist.CLIENT)
 public class ClientEventHandler {
+    @SubscribeEvent
+    public static void renderWorldMarkers(net.minecraftforge.client.event.RenderLevelStageEvent event) {
+        TacticalMarkerWorldRenderer.onRenderLevel(event);
+    }
+
+    @SubscribeEvent(priority = net.minecraftforge.eventbus.api.EventPriority.LOWEST, receiveCanceled = true)
+    public static void focusClick(net.minecraftforge.client.event.InputEvent.MouseButton.Pre event) {
+        if (event.getAction() == GLFW.GLFW_PRESS && event.getButton() == GLFW.GLFW_MOUSE_BUTTON_LEFT)
+            TacticalMarkRadialController.focusFromCenter();
+    }
     private static final String KEY_CATEGORY = "key.categories.espoints";
     private static final String KEY_OPEN_GUI = "key.espoints.open_gui";
     private static final String KEY_TACTICAL_MAP = "key.espoints.tactical_map";
@@ -60,7 +70,6 @@ public class ClientEventHandler {
     private static boolean wasMapRangeDecreasePressed = false;
     private static boolean wasMapConfigKeyPressed = false;
     private static boolean wasMdReaderKeyPressed = false;
-    private static int tacticalMarkerVisibilityTicks;
     
     /**
      * 客户端初始化事件，用于创建音频文件夹
@@ -80,7 +89,6 @@ public class ClientEventHandler {
         ClientBattleState.get().clear();
         ClientPlayerIdentityState.get().clear();
         com.example.espoints.tactical.ClientTacticalMarkerState.clear();
-        tacticalMarkerVisibilityTicks = 0;
     }
     
     @SubscribeEvent
@@ -133,11 +141,7 @@ public class ClientEventHandler {
 
             // 战术标点轮盘（ESPoints 自有，3D+地图标点）
             TacticalMarkRadialController.tick(mc);
-            if (++tacticalMarkerVisibilityTicks >= 20) {
-                tacticalMarkerVisibilityTicks = 0;
-                PingWheelMarkerBridge.refreshVisibility(
-                    com.example.espoints.tactical.ClientTacticalMarkerState.getMarkers());
-            }
+
         }
     }
 

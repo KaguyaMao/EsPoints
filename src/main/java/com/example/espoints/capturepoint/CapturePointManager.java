@@ -1703,8 +1703,14 @@ public class CapturePointManager {
                 CaptureState oldState = point.getState();
                 int oldProgress = point.getProgress();
                 String oldCaptorName = point.getCaptorName();
+                int oldArrows = point.getProgressArrows();
 
-                point.updateStatus(playersInPoint, elapsedTicks);
+                boolean aasSecured = operationModeRunning && !raasFrontline
+                    && oldState == CaptureState.CAPTURED
+                    && EspetroTeamBridge.isSameTeam(getAttackerTeam(), oldCaptorName);
+                if (!aasSecured) {
+                    point.updateStatus(playersInPoint, elapsedTicks);
+                }
                 progressRecoveryTimers.remove(point);
 
                 if (oldState != point.getState()
@@ -1744,6 +1750,7 @@ public class CapturePointManager {
                         }
                     }
                 }
+                shouldSync |= oldArrows != point.getProgressArrows();
 
                 if (point.getState() == CaptureState.CAPTURED) {
                     String captorName = point.getCaptorName();
@@ -1799,7 +1806,7 @@ public class CapturePointManager {
             }
 
             List<CapturePoint.SerializableCapturePoint> commonPoints =
-                operationModeRunning ? null : getAllSerializablePoints();
+                operationModeRunning ? null : addMapPresentation(getAllSerializablePoints(), "");
             Map<String, List<CapturePoint.SerializableCapturePoint>> pointsByTeam = new HashMap<>();
             for (ServerPlayer player : players) {
                 List<CapturePoint.SerializableCapturePoint> points = commonPoints;
@@ -1872,27 +1879,47 @@ public class CapturePointManager {
      */
     private List<CapturePoint.SerializableCapturePoint> getSerializablePointsForMap(ServerPlayer player) {
         if (!operationModeRunning) {
-            return getAllSerializablePoints();
+            return addMapPresentation(getAllSerializablePoints(), "");
         }
 
         String playerTeamName = EspetroTeamBridge.getServerPlayerTeam(player);
 
         if (raasFrontline) {
-            return getRaasVisiblePointsForTeam(playerTeamName);
+            return addMapPresentation(getRaasVisiblePointsForTeam(playerTeamName), playerTeamName);
         }
 
         String attackerTeam = getAttackerTeam();
         String defenderTeam = getDefenderTeam();
 
         if (defenderTeam.equals(playerTeamName)) {
-            return getAllPlannedPointsForMap(defenderTeam);
+            return addMapPresentation(getAllPlannedPointsForMap(defenderTeam), defenderTeam);
         }
 
         if (attackerTeam.equals(playerTeamName)) {
-            return getAttackerVisiblePointsForMap(attackerTeam, defenderTeam);
+            return addMapPresentation(getAttackerVisiblePointsForMap(attackerTeam, defenderTeam), attackerTeam);
         }
 
-        return getCurrentBatchSerializablePoints();
+        return addMapPresentation(getCurrentBatchSerializablePoints(), playerTeamName);
+    }
+
+    private List<CapturePoint.SerializableCapturePoint> addMapPresentation(
+            List<CapturePoint.SerializableCapturePoint> points, String viewerTeam) {
+        Map<String, String> flags = new HashMap<>();
+        return points.stream().map(point -> {
+            String owner = EspetroTeamBridge.canonicalizeTeamName(point.ownerTeam());
+            String flag = owner == null ? "" : flags.computeIfAbsent(owner, EspetroTeamBridge::getRoundCaptureFlag);
+            CapturePoint.ObjectiveMarker marker = CapturePoint.ObjectiveMarker.NONE;
+            if (operationModeRunning && !raasFrontline) {
+                if (point.batch != currentBatch || EspetroTeamBridge.isSameTeam(owner, getAttackerTeam())) {
+                    marker = CapturePoint.ObjectiveMarker.LOCKED;
+                } else if (EspetroTeamBridge.isSameTeam(viewerTeam, getAttackerTeam())) {
+                    marker = CapturePoint.ObjectiveMarker.ATTACK;
+                } else if (EspetroTeamBridge.isSameTeam(viewerTeam, getDefenderTeam())) {
+                    marker = CapturePoint.ObjectiveMarker.DEFEND;
+                }
+            }
+            return point.withMapPresentation(flag, marker);
+        }).toList();
     }
 
     private List<CapturePoint.SerializableCapturePoint> getRaasVisiblePointsForTeam(String team) {
@@ -2052,17 +2079,15 @@ public class CapturePointManager {
 
             int shortId = tacticalPlayerId(playerUUID);
             MapPositionSample sample = samplePlayerMapPosition(player);
-            // 玩家在载具上时不参与玩家图标同步（由载具图标代表）
-            if (player.getVehicle() != null) {
-                continue;
-            }
+            identitiesByTeam.computeIfAbsent(teamName, ignored -> new ArrayList<>())
+                .add(tacticalIdentity(player, shortId, teamName, displayIdCache));
+            // 座舱内玩家有名单身份，地图位置由载具图标表示。
+            if (player.getVehicle() != null) continue;
             SyncPlayerPositionsMessage.PlayerPosition pos =
                 SyncPlayerPositionsMessage.PlayerPosition.positionOnly(
                     sample.x, sample.y, sample.z, sample.yaw, isPlayerDowned(player));
             positionsByTeam.computeIfAbsent(teamName, ignored -> new HashMap<>())
                 .put(shortId, pos);
-            identitiesByTeam.computeIfAbsent(teamName, ignored -> new ArrayList<>())
-                .add(tacticalIdentity(player, shortId, teamName, displayIdCache));
         }
 
         // 服务端直接按阵营裁剪，客户端不会再收到敌方或主城玩家的位置。
@@ -2192,9 +2217,11 @@ public class CapturePointManager {
             MapPositionSample sample = samplePlayerMapPosition(onlinePlayer);
 
             int shortId = tacticalPlayerId(playerUUID);
-            positions.put(shortId, SyncPlayerPositionsMessage.PlayerPosition.positionOnly(
-                sample.x, sample.y, sample.z, sample.yaw, isPlayerDowned(onlinePlayer)));
             identities.add(tacticalIdentity(onlinePlayer, shortId, teamName, displayIdCache));
+            if (onlinePlayer.getVehicle() == null) {
+                positions.put(shortId, SyncPlayerPositionsMessage.PlayerPosition.positionOnly(
+                    sample.x, sample.y, sample.z, sample.yaw, isPlayerDowned(onlinePlayer)));
+            }
         }
 
         identities.sort(Comparator.comparingInt(SyncPlayerIdentityMessage.Identity::shortId));

@@ -8,12 +8,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /** Rejects stale frames and resolves compact session IDs to immutable identity data. */
 public final class ClientPlayerIdentityState {
     private static final ClientPlayerIdentityState INSTANCE =
         new ClientPlayerIdentityState();
 
+    private Set<UUID> deployedPlayers = Set.of();
     private long session = Long.MIN_VALUE;
     private long revision;
     private Map<Integer, SyncPlayerIdentityMessage.Identity> identities = Map.of();
@@ -38,6 +41,7 @@ public final class ClientPlayerIdentityState {
         }
         session = incomingSession;
         identities = Map.copyOf(next);
+        deployedPlayers = incoming.stream().map(SyncPlayerIdentityMessage.Identity::uuid).collect(Collectors.toUnmodifiableSet());
         revision++;
         return true;
     }
@@ -66,7 +70,12 @@ public final class ClientPlayerIdentityState {
         return result;
     }
 
+    public synchronized boolean isDeployed(UUID player) {
+        return deployedPlayers.contains(player);
+    }
+
     public synchronized void clear() {
+        deployedPlayers = Set.of();
         session = Long.MIN_VALUE;
         identities = Map.of();
         revision++;

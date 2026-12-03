@@ -57,6 +57,12 @@ public final class TacticalMarkerDeltaMessage {
             buf.writeVarLong(Math.max(0L, now - marker.createdAtMillis()));
             buf.writeVarInt(marker.ownerSquadId() + 1);
             buf.writeBoolean(marker.ownerCommander());
+            buf.writeByte(marker.slot());
+            buf.writeVarInt(marker.displaySquad());
+            buf.writeDouble(marker.endX());
+            buf.writeDouble(marker.endZ());
+            buf.writeVarInt(marker.targetSquad());
+            if (marker.type() == TacticalMarkerType.FREEHAND) MarkerStrokeCodec.write(buf, marker.stroke());
         }
     }
 
@@ -82,9 +88,15 @@ public final class TacticalMarkerDeltaMessage {
             long createdAt = now - Math.max(0L, buf.readVarLong());
             int squadId = buf.readVarInt() - 1;
             boolean commander = buf.readBoolean();
+            int slot = buf.readByte(), display = buf.readVarInt();
+            double endX = PacketValidation.checkedCoordinate(buf.readDouble(), "marker end x");
+            double endZ = PacketValidation.checkedCoordinate(buf.readDouble(), "marker end z");
+            int target = buf.readVarInt();
+            var stroke = type == TacticalMarkerType.FREEHAND ? MarkerStrokeCodec.read(buf)
+                : java.util.List.<TacticalMarker.StrokePoint>of();
             if (type != null) {
                 additions.add(new TacticalMarker(id, type, x, y, z, team,
-                    ownerId, ownerName, createdAt, squadId, commander));
+                    ownerId, ownerName, createdAt, squadId, commander, slot, display, endX, endZ, target, stroke));
             }
         }
         return new TacticalMarkerDeltaMessage(clear, removals, additions);

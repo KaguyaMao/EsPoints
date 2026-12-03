@@ -16,6 +16,32 @@ import org.espetro.api.EspetroAPI;
 public final class EspetroTeamBridge {
     public static final String ATTACK = "ATTACK";
     public static final String DEFEND = "DEFEND";
+
+    public static String getRoundCaptureFlag(String team) {
+        if (CaptureFlags.LOOKUP != null) {
+            try {
+                Object value = CaptureFlags.LOOKUP.invoke(null, team);
+                if (value instanceof String flag && flag.matches("[A-Za-z0-9_-]{1,88}\\.png")) {
+                    return flag;
+                }
+            } catch (ReflectiveOperationException ignored) {
+                // Older Espetro releases and standalone servers use the neutral texture.
+            }
+        }
+        return "";
+    }
+
+    private static final class CaptureFlags {
+        private static final Method LOOKUP = findLookup();
+
+        private static Method findLookup() {
+            try {
+                return Class.forName(ESPETRO_API_CLASS_NAME).getMethod("getRoundCaptureFlag", String.class);
+            } catch (ReflectiveOperationException | LinkageError ignored) {
+                return null;
+            }
+        }
+    }
     public static final String ATTACK_SCOREBOARD_TEAM = "espetro_attack";
     public static final String DEFEND_SCOREBOARD_TEAM = "espetro_defend";
 

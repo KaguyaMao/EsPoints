@@ -24,6 +24,15 @@ public final class FriendlyVehicleMapSync {
         if (level == null) return;
         var frames = new HashMap<String, List<SyncFriendlyVehiclesMessage.Vehicle>>();
         var snapshots = VehicleManager.getInstance().tacticalVehicleSnapshots(level);
+        var mineFrames=new HashMap<String,List<SyncFriendlyVehiclesMessage.Mine>>();
+        var occupants=new HashMap<java.util.UUID,List<net.minecraft.server.level.ServerPlayer>>();
+        for(var vehicle:snapshots) {
+            var entity=level.getEntity(vehicle.id());
+            if(entity==null || vehicle.passengers()==0) continue;
+            var list=new java.util.ArrayList<net.minecraft.server.level.ServerPlayer>();
+            for(var rider:entity.getIndirectPassengers()) if(rider instanceof net.minecraft.server.level.ServerPlayer p) list.add(p);
+            occupants.put(vehicle.id(),List.copyOf(list));
+        }
         for (var player : server.getPlayerList().getPlayers()) {
             if (player.serverLevel() != level || !CapturePointManager.getInstance()
                     .isTacticalMapSubscribed(player, server.getTickCount())) continue;
@@ -34,9 +43,22 @@ public final class FriendlyVehicleMapSync {
                 .limit(SyncFriendlyVehiclesMessage.MAX_VEHICLES)
                 .map(v -> new SyncFriendlyVehiclesMessage.Vehicle(v.id(), bounded(v.type()), bounded(v.name()), v.x(), v.z(),
                     v.yaw(), v.passengers(), v.squadId(), v.loaded(),
-                    boundedIcon(v.mapIcon()))).toList());
+                    boundedIcon(v.mapIcon()), SyncFriendlyVehiclesMessage.Occupancy.EMPTY)).toList());
+            int squad=EspetroTeamBridge.getPlayerSquadId(player);
+            var colored=frame.stream().map(v -> {
+                var color=SyncFriendlyVehiclesMessage.Occupancy.EMPTY;
+                for(var rider:occupants.getOrDefault(v.id(),List.of())) {
+                    if(rider==player) {color=SyncFriendlyVehiclesMessage.Occupancy.SELF; break;}
+                    if(!EspetroTeamBridge.isSameTeam(team,EspetroTeamBridge.getServerPlayerTeam(rider))) continue;
+                    color=color.prefer(squad>=0 && EspetroTeamBridge.getPlayerSquadId(rider)==squad
+                        ? SyncFriendlyVehiclesMessage.Occupancy.SQUADMATE : SyncFriendlyVehiclesMessage.Occupancy.ALLY);
+                }
+                return new SyncFriendlyVehiclesMessage.Vehicle(v.id(),v.type(),v.name(),v.x(),v.z(),v.yaw(),
+                    v.passengers(),v.squadId(),v.loaded(),v.mapIcon(),color);
+            }).toList();
             NetworkHandler.INSTANCE.send(PacketDistributor.PLAYER.with(() -> player),
-                new SyncFriendlyVehiclesMessage(level.dimension().location().toString(), team, frame));
+                new SyncFriendlyVehiclesMessage(level.dimension().location().toString(), team, colored,
+                    mineFrames.computeIfAbsent(team,key -> FriendlyMineMap.snapshot(level,key))));
         }
     }
     private static String bounded(String text) { return text == null ? "" : text.substring(0, Math.min(128, text.length())); }

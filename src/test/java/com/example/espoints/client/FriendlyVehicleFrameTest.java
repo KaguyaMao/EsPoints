@@ -12,10 +12,20 @@ import static org.junit.jupiter.api.Assertions.*;
 class FriendlyVehicleFrameTest {
     @Test void vehicleFrameRoundTripsTeamDimensionAndLiveState() {
         var frame=new SyncFriendlyVehiclesMessage("minecraft:test","ATTACK",List.of(
-            new SyncFriendlyVehiclesMessage.Vehicle(UUID.randomUUID(),"sbw:t90","坦克",12.5,-42.5,135,3,2,true)));
+            new SyncFriendlyVehiclesMessage.Vehicle(UUID.randomUUID(),"sbw:t90","坦克",12.5,-42.5,135,3,2,true,
+                "tank.png",SyncFriendlyVehiclesMessage.Occupancy.SQUADMATE)),
+            List.of(new SyncFriendlyVehiclesMessage.Mine(20.5,-40.0)));
         var buf=new FriendlyByteBuf(Unpooled.buffer());
         try { SyncFriendlyVehiclesMessage.encode(frame,buf);assertEquals(frame,SyncFriendlyVehiclesMessage.decode(buf)); }
         finally {buf.release();}
+    }
+    @Test void mixedVehicleOccupancyKeepsTheHighestPriorityInEitherOrder() {
+        var allies=SyncFriendlyVehiclesMessage.Occupancy.ALLY;
+        var squad=SyncFriendlyVehiclesMessage.Occupancy.SQUADMATE;
+        var self=SyncFriendlyVehiclesMessage.Occupancy.SELF;
+        assertEquals(squad,allies.prefer(squad));
+        assertEquals(squad,squad.prefer(allies));
+        assertEquals(self,squad.prefer(self).prefer(allies));
     }
     @Test void rejectsUnboundedOrNonFiniteData() {
         assertThrows(IllegalArgumentException.class,()->new SyncFriendlyVehiclesMessage("x","unknown",List.of()));

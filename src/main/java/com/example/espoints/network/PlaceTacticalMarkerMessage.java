@@ -18,6 +18,14 @@ public class PlaceTacticalMarkerMessage {
     private final double x;
     private final double y;
     private final double z;
+    private double endX, endZ;
+    private int targetSquad;
+    private java.util.List<com.example.espoints.tactical.TacticalMarker.StrokePoint> stroke = java.util.List.of();
+
+    public PlaceTacticalMarkerMessage(java.util.List<com.example.espoints.tactical.TacticalMarker.StrokePoint> points) {
+        this(TacticalMarkerType.FREEHAND, points.get(0).x(), points.get(0).z());
+        this.stroke = java.util.List.copyOf(points);
+    }
 
     public PlaceTacticalMarkerMessage(TacticalMarkerType type, double x, double z) {
         this(type.ordinal(), x, Double.NaN, z);
@@ -25,6 +33,11 @@ public class PlaceTacticalMarkerMessage {
 
     public PlaceTacticalMarkerMessage(TacticalMarkerType type, double x, double y, double z) {
         this(type.ordinal(), x, y, z);
+    }
+
+    public PlaceTacticalMarkerMessage(TacticalMarkerType type, double x, double z, double endX, double endZ, int target) {
+        this(type,x,z);
+        this.endX=endX; this.endZ=endZ; this.targetSquad=target;
     }
 
     private PlaceTacticalMarkerMessage(int typeId, double x, double y, double z) {
@@ -39,6 +52,11 @@ public class PlaceTacticalMarkerMessage {
         buf.writeDouble(message.x);
         buf.writeDouble(message.y);
         buf.writeDouble(message.z);
+        if (message.typeId == TacticalMarkerType.FREEHAND.ordinal()) {
+            MarkerStrokeCodec.write(buf, message.stroke);
+        } else if (TacticalMarkerType.fromNetworkId(message.typeId).drawing()) {
+            buf.writeDouble(message.endX); buf.writeDouble(message.endZ); buf.writeVarInt(message.targetSquad);
+        }
     }
 
     public static PlaceTacticalMarkerMessage decode(FriendlyByteBuf buf) {
@@ -49,7 +67,11 @@ public class PlaceTacticalMarkerMessage {
         if (TacticalMarkerType.fromNetworkId(typeId) == null) {
             throw new IllegalArgumentException("Invalid tactical marker type");
         }
-        return new PlaceTacticalMarkerMessage(typeId, x, y, z);
+        var type = TacticalMarkerType.fromNetworkId(typeId);
+        if (type == TacticalMarkerType.FREEHAND) return new PlaceTacticalMarkerMessage(MarkerStrokeCodec.read(buf));
+        return type.drawing() ? new PlaceTacticalMarkerMessage(type,x,z,
+            PacketValidation.checkedCoordinate(buf.readDouble(),"end x"), PacketValidation.checkedCoordinate(buf.readDouble(),"end z"),
+            buf.readVarInt()) : new PlaceTacticalMarkerMessage(typeId, x, y, z);
     }
 
     public static void handle(PlaceTacticalMarkerMessage message,
@@ -61,7 +83,11 @@ public class PlaceTacticalMarkerMessage {
                 return;
             }
             TacticalMarkerType type = TacticalMarkerType.fromNetworkId(message.typeId);
-            if (Double.isNaN(message.y)) {
+            if (type == TacticalMarkerType.FREEHAND) {
+                TacticalMarkerManager.drawFreehand(sender,message.stroke);
+            } else if (type.drawing()) {
+                TacticalMarkerManager.draw(sender,type,message.x,message.z,message.endX,message.endZ,message.targetSquad);
+            } else if (Double.isNaN(message.y)) {
                 TacticalMarkerManager.place(sender, type, message.x, message.z);
             } else {
                 TacticalMarkerManager.placeFromView(

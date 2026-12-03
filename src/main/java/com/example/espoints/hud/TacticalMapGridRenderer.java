@@ -17,17 +17,25 @@ public final class TacticalMapGridRenderer {
     }
     private TacticalMapGridRenderer() { }
     public static void drawGrid(GuiGraphics g, TacticalMapGrid grid, View v, TacticalMapGrid.Address hover) {
+        drawGrid(g, grid, v, hover, 1.0);
+    }
+    public static void drawGrid(GuiGraphics g, TacticalMapGrid grid, View v, TacticalMapGrid.Address hover,
+                                double opacity) {
+        if (opacity <= 0) return;
         // Only visit visible indices. Very distant fine lines are hidden, not rescaled.
         // 很细很淡：小格几乎只有提示作用，大格才稍明显
-        lines(g, grid, v, TacticalMapGrid.SMALL, 14, 0x144E858C);
-        lines(g, grid, v, TacticalMapGrid.MEDIUM, 14, 0x2A6A9DA4);
-        lines(g, grid, v, TacticalMapGrid.LARGE, 4, 0x669ECACD);
+        lines(g, grid, v, TacticalMapGrid.SMALL, 14, withOpacity(0x144E858C, opacity));
+        lines(g, grid, v, TacticalMapGrid.MEDIUM, 14, withOpacity(0x2A6A9DA4, opacity));
+        lines(g, grid, v, TacticalMapGrid.LARGE, 4, withOpacity(0x669ECACD, opacity));
         if (hover != null) {
-            box(g, grid, v, grid.largeX(hover), grid.largeZ(hover), TacticalMapGrid.LARGE, 0x447BC9C5, false);
-            box(g, grid, v, grid.mediumX(hover), grid.mediumZ(hover), TacticalMapGrid.MEDIUM, 0x557BC9C5, false);
-            box(g, grid, v, grid.smallX(hover), grid.smallZ(hover), TacticalMapGrid.SMALL, 0x387BC9C5, true);
-            box(g, grid, v, grid.smallX(hover), grid.smallZ(hover), TacticalMapGrid.SMALL, 0xFFADF4E3, false);
+            box(g, grid, v, grid.largeX(hover), grid.largeZ(hover), TacticalMapGrid.LARGE, withOpacity(0x447BC9C5, opacity), false);
+            box(g, grid, v, grid.mediumX(hover), grid.mediumZ(hover), TacticalMapGrid.MEDIUM, withOpacity(0x557BC9C5, opacity), false);
+            box(g, grid, v, grid.smallX(hover), grid.smallZ(hover), TacticalMapGrid.SMALL, withOpacity(0x387BC9C5, opacity), true);
+            box(g, grid, v, grid.smallX(hover), grid.smallZ(hover), TacticalMapGrid.SMALL, withOpacity(0xFFADF4E3, opacity), false);
         }
+    }
+    private static int withOpacity(int color, double opacity) {
+        return (color & 0xFFFFFF) | ((int) Math.round((color >>> 24) * opacity) << 24);
     }
     private static void lines(GuiGraphics g, TacticalMapGrid grid, View v, double step, int minPixels, int color) {
         double endX = Math.min(grid.maxX(), v.worldX(v.right())), endZ = Math.min(grid.maxZ(), v.worldZ(v.bottom()));

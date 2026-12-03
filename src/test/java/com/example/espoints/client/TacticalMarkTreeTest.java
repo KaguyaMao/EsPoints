@@ -8,9 +8,12 @@ import static org.junit.jupiter.api.Assertions.*;
 class TacticalMarkTreeTest {
     @Test void everySelectableMarkHasExactlyOneLeafAndNoArtilleryEntry() {
         var leaves=TacticalMarkCatalog.directories().stream().flatMap(d->d.marks().stream()).toList();
-        assertEquals(TacticalMarkerType.selectableValues().length,leaves.size());
+        var expected = new HashSet<>(java.util.List.of(TacticalMarkerType.selectableValues()));
+        // Focus uses the centre button and Build has a dedicated command sector.
+        expected.remove(TacticalMarkerType.FOCUS);
+        expected.remove(TacticalMarkerType.BUILD_HERE);
+        assertEquals(expected, new HashSet<>(leaves));
         assertEquals(leaves.size(),new HashSet<>(leaves).size());
-        for(var type:TacticalMarkerType.selectableValues()) assertTrue(leaves.contains(type));
         assertFalse(leaves.contains(TacticalMarkerType.ARTILLERY_TARGET));
     }
     @Test void allDirectoriesReachARootWithoutCyclesAndFitSixActions() {

@@ -78,6 +78,10 @@ public final class TacticalMarkerIcons {
             case REQUEST_AMMO -> icon("commands/resupply_ammo.png");
             case REQUEST_CONSTRUCTION -> icon("commands/resupply_construction.png");
             case REQUEST_PICKUP -> icon("commands/pickup.png");
+            case BUILD_HERE -> icon("commands/build.png");
+            case FOCUS -> icon("commands/focus.png");
+            case FREEHAND -> icon("commands/freehand.png");
+            case FRIENDLY_ROUTE, ENEMY_ROUTE, FRONT_LINE, AREA_RING, STRATEGIC_ROUTE -> icon("commands/path.png");
         };
     }
 

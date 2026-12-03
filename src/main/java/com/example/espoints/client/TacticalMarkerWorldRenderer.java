@@ -39,9 +39,7 @@ import java.util.Map;
 @OnlyIn(Dist.CLIENT)
 public final class TacticalMarkerWorldRenderer {
 
-    private static final float BASE_HALF_SIZE = 0.55F;
-    private static final float MIN_SCALE = 0.4F;
-    private static final float MAX_SCALE = 1.4F;
+    private static final float MARKER_RADIUS_GUI = 5.0F;
     /** 每帧最多绘制数量，防止极端情况下卡顿。 */
     private static final int MAX_DRAW = 48;
 
@@ -50,10 +48,7 @@ public final class TacticalMarkerWorldRenderer {
     private TacticalMarkerWorldRenderer() {
     }
 
-    /**
-     * 保留旧实现供回归对照，但不再注册到 Forge 事件总线。
-     * 世界标点统一交给 Ping Wheel 渲染，避免同一标点绘制两次。
-     */
+    /** Render active focus points and one-shot tactical marker flashes. */
     public static void onRenderLevel(RenderLevelStageEvent event) {
         if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_PARTICLES) {
             return;
@@ -70,12 +65,14 @@ public final class TacticalMarkerWorldRenderer {
         TacticalMapJsonConfig config = TacticalMapJsonConfig.getInstance();
         double maxDist = config.getTacticalMarkerMaxRenderDistance();
         double maxDistSq = maxDist * maxDist;
-        long duration = config.getTacticalMarkerDurationMillis();
-        long fadeMs = config.getTacticalMarkerFadeMillis();
         long now = System.currentTimeMillis();
 
         Vec3 cam = event.getCamera().getPosition();
         PoseStack poseStack = event.getPoseStack();
+        var forward = event.getCamera().getLookVector();
+        double projectionScale = Math.abs(event.getProjectionMatrix().m11());
+        if (projectionScale < 1e-6) return;
+        double radius = MARKER_RADIUS_GUI * 2.0 / (mc.getWindow().getGuiScaledHeight() * projectionScale);
 
         // 按类型分桶批绘
         EnumMap<TacticalMarkerType, List<DrawItem>> batches = new EnumMap<>(TacticalMarkerType.class);
@@ -84,7 +81,13 @@ public final class TacticalMarkerWorldRenderer {
             if (drawn >= MAX_DRAW) {
                 break;
             }
-            float opacity = opacityOf(marker, duration, fadeMs, now);
+            if (marker.type().drawing()) continue;
+            int squad=org.espetro.client.gui.ClientTacticalState.getMySquadId();
+            if (marker.type().squadOrder() && !marker.linksTo(squad,org.espetro.client.gui.ClientTacticalState.getMyFireteam())) continue;
+            long age=ClientTacticalMarkerState.flashAge(marker.id(),now);
+            float opacity=marker.type()==TacticalMarkerType.FOCUS
+                ? (now-marker.createdAtMillis()<30_000 ? .78f : 0f)
+                : age>=1500 ? 0f : (1f-age/1500f) * (.45f+.55f*(float)Math.pow(Math.cos(age/160f),2));
             if (opacity <= 0.02F) {
                 continue;
             }
@@ -95,9 +98,11 @@ public final class TacticalMarkerWorldRenderer {
             if (distSq > maxDistSq || distSq < 1.0e-6) {
                 continue;
             }
-            double dist = Math.sqrt(distSq);
-            float half = BASE_HALF_SIZE * scaleForDistance(dist, maxDist);
-            int argb = colorFor(marker.type(), opacity);
+            // Perspective divides by camera-forward depth; cancel only that factor.
+            double depth = dx * forward.x() + dy * forward.y() + dz * forward.z();
+            if (depth < 0.05) continue;
+            float half = (float) (radius * depth);
+            int argb = (Math.round(opacity*255)<<24) | ((marker.type().squadOrder() || marker.type()==TacticalMarkerType.FOCUS ? marker.colorFor(squad) : colorFor(marker.type(),1)) & 0xFFFFFF);
             batches.computeIfAbsent(marker.type(), t -> new ArrayList<>(8))
                 .add(new DrawItem(dx, dy, dz, half, argb));
             drawn++;
@@ -133,29 +138,6 @@ public final class TacticalMarkerWorldRenderer {
         RenderSystem.enableCull();
         RenderSystem.disableBlend();
         RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
-    }
-
-    private static float opacityOf(TacticalMarker marker, long duration, long fadeMs, long now) {
-        if (marker.type().isPersistentUntilRemoved()) {
-            return 1.0F;
-        }
-        long age = Math.max(0L, now - marker.createdAtMillis());
-        long remaining = duration - age;
-        if (remaining <= 0L) {
-            return 0.0F;
-        }
-        // 仅在最后 fadeMs 内淡出；之前保持满不透明
-        if (remaining >= fadeMs) {
-            return 1.0F;
-        }
-        return Mth.clamp(remaining / (float) Math.max(1L, fadeMs), 0.0F, 1.0F);
-    }
-
-    private static float scaleForDistance(double dist, double maxDist) {
-        double t = Mth.clamp(dist / Math.max(1.0D, maxDist), 0.0D, 1.0D);
-        // 平滑近大远小
-        t = t * t;
-        return (float) (MAX_SCALE + (MIN_SCALE - MAX_SCALE) * t);
     }
 
     private static int colorFor(TacticalMarkerType type, float opacity) {

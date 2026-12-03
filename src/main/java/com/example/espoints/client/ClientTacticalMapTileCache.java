@@ -64,6 +64,9 @@ public final class ClientTacticalMapTileCache {
         TacticalMapTileService.Descriptor.EMPTY;
     private TacticalMapPyramidLayout layout;
     private long generation;
+    private java.util.concurrent.CompletableFuture<LocalTacticalMapSource> localSource;
+    private long localProbeUntil;
+    private final Set<TacticalMapTileKey> localJobs = new HashSet<>();
     private long decodeSequence;
     private long lastDesiredPlanAt;
     private List<TacticalMapPyramidLayout.TileCoordinate> lastDesiredPlan = List.of();
@@ -111,6 +114,9 @@ public final class ClientTacticalMapTileCache {
             release(evicted);
         }
         if (normalized.present()) {
+            localProbeUntil=System.currentTimeMillis()+1500;
+            localSource=LocalTacticalMapSource.open(Minecraft.getInstance().gameDirectory.toPath(),
+                org.espetro.client.gui.ClientGameState.getCurrentMapFolder(),normalized);
             TacticalMapTileKey preview = new TacticalMapTileKey(
                 normalized.session(), normalized.maxLevel(), 0, 0);
             requests.updateDesired(List.of(preview));
@@ -378,11 +384,40 @@ public final class ClientTacticalMapTileCache {
                 suspendRequests();
                 return;
             }
-            toSend = requests.poll(now, DEFAULT_SENDS_PER_TICK);
+            if (localSource!=null && !localSource.isDone() && now<localProbeUntil) return;
+            var source=localSource!=null && localSource.isDone() ? localSource.getNow(null) : null;
+            if(source!=null && localJobs.size()>=DEFAULT_SENDS_PER_TICK) return;
+            toSend = requests.poll(now, source==null ? DEFAULT_SENDS_PER_TICK : DEFAULT_SENDS_PER_TICK-localJobs.size());
+            if(source!=null){
+                long activeGeneration=generation;
+                var activeLayout=layout;
+                for(var key:toSend){
+                    if (!localJobs.add(key)) continue;
+                    requests.received(key);
+                    source.tile(activeLayout,key).thenAccept(bytes -> Minecraft.getInstance().execute(() ->
+                        finishLocalTile(activeGeneration, activeLayout, key, bytes)));
+                }
+                return;
+            }
         }
         for (TacticalMapTileKey key : toSend) {
             NetworkHandler.INSTANCE.sendToServer(new RequestTacticalMapTileMessage(
                 key.session(), key.level(), key.x(), key.y()));
+        }
+    }
+
+    private synchronized void finishLocalTile(long expectedGeneration,TacticalMapPyramidLayout activeLayout,
+            TacticalMapTileKey key,byte[] bytes) {
+        if(expectedGeneration!=generation) return;
+        localJobs.remove(key);
+        if(!isPreview(key) && !requests.isDesired(key)) return;
+        if(bytes!=null && bytes.length<=TacticalMapTileService.MAX_ENCODED_TILE_BYTES){
+            accept(key.session(),key.level(),key.x(),key.y(),activeLayout.tileWidth(key.level(),key.x()),
+                activeLayout.tileHeight(key.level(),key.y()),bytes);
+        } else {
+            // Release the processing reservation so the scheduler retries over the network.
+            localSource=null;
+            requests.reject(key,System.currentTimeMillis());
         }
     }
 
@@ -561,6 +596,8 @@ public final class ClientTacticalMapTileCache {
     }
 
     private void releaseAll() {
+        localSource=null;
+        localJobs.clear();
         requests.clear();
         desiredRanks.clear();
         pendingDecodes.clear();
