@@ -2,8 +2,7 @@
 <project version="4">
   <component name="ProjectModuleManager">
     <modules>
-      <module fileurl="file://$PROJECT_DIR$/.idea/modules/espetro-HCR.main.iml" filepath="$PROJECT_DIR$/.idea/modules/espetro-HCR.main.iml" />
-      <module fileurl="file://$PROJECT_DIR$/.idea/modules/espetro-HCR.test.iml" filepath="$PROJECT_DIR$/.idea/modules/espetro-HCR.test.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/modules/EsPoints.main.iml" filepath="$PROJECT_DIR$/.idea/modules/EsPoints.main.iml" />
     </modules>
   </component>
 </project>
