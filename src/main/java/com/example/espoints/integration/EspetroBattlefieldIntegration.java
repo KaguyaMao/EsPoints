@@ -38,6 +38,7 @@ public final class EspetroBattlefieldIntegration {
         TacticalMapTileService.get().activate(snapshot);
         CapturePointManager manager = CapturePointManager.getInstance();
         manager.onBattlefieldActivated();
+        TeamfightJsonConfig.clearFrozenSnapshot();
 
         Path esConfig = resolveEsConfig(snapshot);
         if (esConfig == null) {
@@ -58,18 +59,23 @@ public final class EspetroBattlefieldIntegration {
 
         try {
             long seed = snapshot.objectiveSeed();
-            String configuredMode = PointsPresetLoader.readConfiguredMode(esConfig);
+            String configuredMode = snapshot.objectiveMode().isBlank()
+                ? PointsPresetLoader.readConfiguredMode(esConfig) : snapshot.objectiveMode();
+            String explicitPreset = readObjectivePreset(snapshot);
+            String explicitLane = snapshot.objectiveLane();
             PointsPresetLoader.Selection preset =
-                PointsPresetLoader.select(esConfig, configuredMode, seed);
+                PointsPresetLoader.select(esConfig, configuredMode, explicitPreset, seed);
             TeamfightJsonConfig.LoadResult points =
-                TeamfightJsonConfig.loadFrozenSnapshot(snapshot.mapId(), preset.json(), seed);
+                TeamfightJsonConfig.loadFrozenSnapshot(snapshot.mapId(), preset.json(),
+                    new java.util.SplittableRandom(seed).nextLong(), explicitLane);
             if (!points.isSuccess()) {
                 ESPointsMod.LOGGER.error("活动地图据点配置无法应用: {} ({})",
                     snapshot.mapId(), points.getMessage());
                 return;
             }
-            String mode = CapturePointManager.getInstance().isRaasFrontline()
-                ? "RAAS" : preset.mode();
+            String mode = "SEED".equalsIgnoreCase(preset.mode())
+                ? "SEED"
+                : (CapturePointManager.getInstance().isRaasFrontline() ? "RAAS" : preset.mode());
             String lane = TeamfightJsonConfig.getLastSelectedLaneId();
             try {
                 EspetroAPI.setResolvedObjectiveMode(mode, lane == null ? "" : lane);
@@ -87,6 +93,18 @@ public final class EspetroBattlefieldIntegration {
         SyncTacticalMapBackgroundMessage.broadcastToAll();
         ESPointsMod.LOGGER.info("ESPoints 已从 EsConfig/Points 装载地图: {} ({})",
             snapshot.mapId(), esConfig);
+    }
+
+    private static String readObjectivePreset(ActiveBattlefieldSnapshot snapshot) {
+        if (snapshot == null) {
+            return "";
+        }
+        try {
+            Object value = snapshot.getClass().getMethod("objectivePreset").invoke(snapshot);
+            return value instanceof String s ? s : "";
+        } catch (ReflectiveOperationException ignored) {
+            return "";
+        }
     }
 
     private static Path resolveEsConfig(ActiveBattlefieldSnapshot snapshot) {

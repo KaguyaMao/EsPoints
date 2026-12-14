@@ -101,22 +101,23 @@ public class CapturePointManager {
     private int attackBatchCompletionReinforcement = 200;
     /**
      * RAAS 对向推线模式。
-     * 全点中立开局；双方各有前线阶段；可见性=已占∪next；前线重合后全图可见；
+     * 全点中立开局；双方各自探明前线阶段，已探明阶段在本局持续可见；
      * 一方占齐全部争夺点后对敌方每秒扣兵。
      */
     private boolean raasFrontline;
     /** RAAS 每次占领成功发给占领方的兵力。 */
-    private int captureReinforcement = 50;
+    private RaasCaptureRewards captureRewards = RaasCaptureRewards.fromAttackReward(attackBatchCompletionReinforcement);
     /** 一方占齐全部争夺点后，对方每秒扣除的兵力。 */
     private int ticketBleedPerSecond = 1;
     /** 阵营A（ATTACK）当前前线阶段（1-based batch）。 */
     private int attackFrontStage = 1;
     /** 阵营B（DEFEND）当前前线阶段（1-based batch）。 */
     private int defendFrontStage = 1;
-    /** 双方前线重合后本局保持全可见。 */
-    private boolean raasFogLifted;
+    private final RaasDiscovery raasDiscovery = new RaasDiscovery();
     private int raasBleedTickCounter;
-    private final List<String> pendingRaasCapturingTeams = new ArrayList<>();
+    private String raasBleedOwner;
+    private record RaasCapture(String team, int amount) {}
+    private final List<RaasCapture> pendingRaasCaptures = new ArrayList<>();
     private static final String ESPETRO_MOD_ID = "espetro";
     private static final String ESPETRO_TROOP_COUNT_MANAGER_CLASS = "org.espetro.team.TroopCountManager";
     private static final String ESPETRO_BASTION_MANAGER_CLASS = "org.espetro.bastion.BastionManager";
@@ -284,9 +285,9 @@ public class CapturePointManager {
     public void clearPlannedCapturePoints() {
         plannedPointsMap.clear();
         operationPointSnapshots.clear();
-        pendingRaasCapturingTeams.clear();
+        pendingRaasCaptures.clear();
         raasFrontline = false;
-        captureReinforcement = 50;
+        captureRewards = RaasCaptureRewards.fromAttackReward(attackBatchCompletionReinforcement);
         ModLogger.info("所有计划据点已清空");
     }
     
@@ -497,7 +498,7 @@ public class CapturePointManager {
         for (CapturePoint point : capturePointSpatialIndex.candidates(playerPos)) {
             if (operationModeRunning) {
                 if (raasFrontline) {
-                    if (!canTeamSeeOrInteract(team, point)) {
+                    if (!canTeamInteract(team, point)) {
                         continue;
                     }
                 } else if (point.getBatch() != currentBatch) {
@@ -807,9 +808,10 @@ public class CapturePointManager {
         this.endBehavior = endBehavior.toLowerCase();
         operationModeRunning = true;
         operationPointSnapshots.clear();
-        pendingRaasCapturingTeams.clear();
-        raasFogLifted = false;
+        pendingRaasCaptures.clear();
+        raasDiscovery.reset(totalBatches);
         raasBleedTickCounter = 0;
+        raasBleedOwner = null;
         attackFrontStage = 1;
         defendFrontStage = Math.max(1, this.totalBatches);
         
@@ -932,8 +934,8 @@ public class CapturePointManager {
         operationModeRunning = false;
         currentBatch = 1;
         progressRecoveryTimers.clear();
-        pendingRaasCapturingTeams.clear();
-        raasFogLifted = false;
+        pendingRaasCaptures.clear();
+        raasDiscovery.reset(0);
         raasBleedTickCounter = 0;
         attackFrontStage = 1;
         defendFrontStage = 1;
@@ -1044,11 +1046,20 @@ public class CapturePointManager {
     }
 
     public void setCaptureReinforcement(int amount) {
-        this.captureReinforcement = Math.max(0, amount);
+        int value = Math.max(0, amount);
+        captureRewards = new RaasCaptureRewards(value, value);
     }
 
     public int getCaptureReinforcement() {
-        return captureReinforcement;
+        return captureRewards.enemy();
+    }
+
+    public void setCaptureRewards(RaasCaptureRewards rewards) {
+        captureRewards = rewards;
+    }
+
+    public RaasCaptureRewards getCaptureRewards() {
+        return captureRewards;
     }
 
     public void setTicketBleedPerSecond(int amount) {
@@ -1060,29 +1071,25 @@ public class CapturePointManager {
     }
 
     public boolean isRaasFogLifted() {
-        return raasFogLifted;
+        return operationModeRunning && raasFrontline && raasDiscovery.bothKnowAllStages();
     }
 
     /**
-     * RAAS：队伍能否看见/交互该据点。
-     * 雾散后全可见；否则仅「已占领」或「己方前线阶段」的点。
+     * 返回观察方在本局的探明状态，占领资格由当前前线单独判定。
      */
+    @Deprecated
     public boolean canTeamSeeOrInteract(String team, CapturePoint point) {
-        if (!raasFrontline || !operationModeRunning || raasFogLifted || point == null) {
-            return true;
-        }
-        String canonical = EspetroTeamBridge.canonicalizeTeamName(team);
-        if (canonical == null) {
-            return false;
-        }
-        if (EspetroTeamBridge.isSameTeam(point.getCaptorName(), canonical)
-            && point.getState() == CaptureState.CAPTURED) {
-            return true;
-        }
-        int front = EspetroTeamBridge.ATTACK.equals(canonical) ? attackFrontStage : defendFrontStage;
-        return point.getBatch() == front;
+        if (!raasFrontline || !operationModeRunning || point == null) return true;
+        return raasDiscovery.visible(EspetroTeamBridge.canonicalizeTeamName(team), point.getBatch());
     }
-    
+
+    private boolean canTeamInteract(String team, CapturePoint point) {
+        String viewer = EspetroTeamBridge.canonicalizeTeamName(team);
+        if (viewer == null) return false;
+        int front = EspetroTeamBridge.ATTACK.equals(viewer) ? attackFrontStage : defendFrontStage;
+        return ObjectiveMapRules.canInteract(EspetroTeamBridge.isSameTeam(point.getOwnerTeam(), viewer), point.getBatch(), front);
+    }
+
     /**
      * 从计划据点中计算总批次数量
      * @return 总批次数量
@@ -1199,8 +1206,9 @@ public class CapturePointManager {
     }
 
     private void checkRaasFrontlineProgression(MinecraftServer server) {
-        int amount = Math.max(0, captureReinforcement);
-        for (String team : pendingRaasCapturingTeams) {
+        for (RaasCapture capture : pendingRaasCaptures) {
+            String team = capture.team();
+            int amount = capture.amount();
             boolean granted = amount > 0 && grantEspetroTeamReinforcement(team, amount);
             if (granted) {
                 ModLogger.info("RAAS 据点被 " + team + " 占领，已增援 " + amount + " 兵力");
@@ -1220,18 +1228,10 @@ public class CapturePointManager {
                 }
             }
         }
-        pendingRaasCapturingTeams.clear();
+        pendingRaasCaptures.clear();
 
         updateRaasFrontlines();
-        if (!raasFogLifted && attackFrontStage == defendFrontStage) {
-            raasFogLifted = true;
-            ModLogger.info("RAAS 前线重合于阶段 " + attackFrontStage + "，雾散：全图据点双方可见");
-            for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-                player.sendSystemMessage(Component.literal(
-                    "§6[据点] §e双方前线相遇！全图据点已对双方可见。"));
-            }
-            syncToAllClients();
-        }
+        raasDiscovery.observe(attackFrontStage, defendFrontStage);
     }
 
     /** 推进/回退双方前线阶段。 */
@@ -1277,8 +1277,7 @@ public class CapturePointManager {
                 continue;
             }
             any = true;
-            if (point.getState() != CaptureState.CAPTURED
-                || !EspetroTeamBridge.isSameTeam(point.getCaptorName(), team)) {
+            if (!EspetroTeamBridge.isSameTeam(point.getOwnerTeam(), team)) {
                 return false;
             }
         }
@@ -1310,9 +1309,11 @@ public class CapturePointManager {
             return;
         }
         String owner = raasSoleOwnerOrNull();
-        if (owner == null) {
-            return;
+        if (!java.util.Objects.equals(owner, raasBleedOwner)) {
+            raasBleedTickCounter = 0;
+            raasBleedOwner = owner;
         }
+        if (owner == null) return;
         if (++raasBleedTickCounter < 20) {
             return;
         }
@@ -1666,7 +1667,7 @@ public class CapturePointManager {
                     }
                     // RAAS：不可见前线外的点 → 无交互（不参与占领进度）
                     if (operationModeRunning && raasFrontline
-                        && !canTeamSeeOrInteract(playerTeam, point)) {
+                        && !canTeamInteract(playerTeam, point)) {
                         continue;
                     }
                     // AAS：仅当前批次
@@ -1722,7 +1723,8 @@ public class CapturePointManager {
                         String captorName = point.getCaptorName();
                         if (captorName != null && !captorName.isEmpty()) {
                             if (raasFrontline && isSuccessfulCaptureTransition(oldState, point.getState())) {
-                                pendingRaasCapturingTeams.add(captorName);
+                                int amount = point.recordRaasCapture(captorName, captureRewards);
+                                pendingRaasCaptures.add(new RaasCapture(captorName, amount));
                             }
                             ModLogger.info("占领者 " + captorName + " 占领据点 " + point.getName());
                             long scoreSpamCheckTime = System.currentTimeMillis();
@@ -1877,7 +1879,7 @@ public class CapturePointManager {
     /**
      * 根据玩家攻守身份生成战术地图可见据点。
      */
-    private List<CapturePoint.SerializableCapturePoint> getSerializablePointsForMap(ServerPlayer player) {
+    public List<CapturePoint.SerializableCapturePoint> getSerializablePointsForMap(ServerPlayer player) {
         if (!operationModeRunning) {
             return addMapPresentation(getAllSerializablePoints(), "");
         }
@@ -1905,27 +1907,31 @@ public class CapturePointManager {
     private List<CapturePoint.SerializableCapturePoint> addMapPresentation(
             List<CapturePoint.SerializableCapturePoint> points, String viewerTeam) {
         Map<String, String> flags = new HashMap<>();
-        return points.stream().map(point -> {
+        String viewer = EspetroTeamBridge.canonicalizeTeamName(viewerTeam);
+        var result = new ArrayList<CapturePoint.SerializableCapturePoint>(points.size());
+        var displayed = EnumSet.noneOf(CapturePoint.ObjectiveMarker.class);
+        for (var point : points) {
             String owner = EspetroTeamBridge.canonicalizeTeamName(point.ownerTeam());
             String flag = owner == null ? "" : flags.computeIfAbsent(owner, EspetroTeamBridge::getRoundCaptureFlag);
             CapturePoint.ObjectiveMarker marker = CapturePoint.ObjectiveMarker.NONE;
-            if (operationModeRunning && !raasFrontline) {
-                if (point.batch != currentBatch || EspetroTeamBridge.isSameTeam(owner, getAttackerTeam())) {
-                    marker = CapturePoint.ObjectiveMarker.LOCKED;
-                } else if (EspetroTeamBridge.isSameTeam(viewerTeam, getAttackerTeam())) {
-                    marker = CapturePoint.ObjectiveMarker.ATTACK;
-                } else if (EspetroTeamBridge.isSameTeam(viewerTeam, getDefenderTeam())) {
-                    marker = CapturePoint.ObjectiveMarker.DEFEND;
-                }
+            if (operationModeRunning && viewer != null) {
+                boolean attacker = EspetroTeamBridge.ATTACK.equals(viewer);
+                marker = ObjectiveMapRules.marker(raasFrontline, attacker, point.batch, currentBatch,
+                    attackFrontStage, defendFrontStage, EspetroTeamBridge.isSameTeam(viewer, owner),
+                    owner == null);
+                // RAAS points are ordered by stage and letter, identically for both viewers.
+                if (raasFrontline) marker = ObjectiveMapRules.limitRaasBadge(marker, displayed);
             }
-            return point.withMapPresentation(flag, marker);
-        }).toList();
+            result.add(point.withMapPresentation(flag, marker));
+        }
+        return result;
     }
 
     private List<CapturePoint.SerializableCapturePoint> getRaasVisiblePointsForTeam(String team) {
         List<CapturePoint.SerializableCapturePoint> points = new ArrayList<>();
+        String viewer = EspetroTeamBridge.canonicalizeTeamName(team);
         for (CapturePoint point : capturePoints.values()) {
-            if (canTeamSeeOrInteract(team, point)) {
+            if (raasDiscovery.visible(viewer, point.getBatch())) {
                 points.add(point.toSerializable());
             }
         }

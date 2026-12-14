@@ -2180,12 +2180,12 @@ public class TacticalMapHUD implements IGuiOverlay {
      * @param player 本地玩家
      */
     private void renderCapturePointsOnMap(GuiGraphics graphics, MapViewport viewport) {
-        CapturePoint previous = null;
-        for (CapturePoint point : allPoints) {
-            if (previous != null && displayOption(5) > 0) {
-                drawObjectiveRoute(graphics, previous, point, viewport);
+        if (displayOption(5) > 0) {
+            for (CapturePoint from : allPoints) {
+                for (CapturePoint to : allPoints) {
+                    if (to.getBatch() == from.getBatch() + 1) drawObjectiveRoute(graphics, from, to, viewport);
+                }
             }
-            previous = point;
         }
 
         for (CapturePoint point : allPoints) {

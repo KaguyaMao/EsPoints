@@ -45,7 +45,7 @@ public final class CapturePointPresentation {
                 case ATTACK -> drawIcon(graphics, ATTACK, -3, -4, 6, 128, MAP_ALPHA | BLUE);
                 case DEFEND -> drawIcon(graphics, DEFEND, -3, -4, 6, 128, MAP_ALPHA | BLUE);
                 case LOCKED -> drawIcon(graphics, LOCKED, -2, -3, 4, 64, MAP_ALPHA | 0xE7E8E9);
-                case NONE -> { }
+                case NONE, ACTIVE_UNMARKED -> { }
             }
         } finally {
             graphics.pose().popPose();
@@ -60,6 +60,9 @@ public final class CapturePointPresentation {
         int x = screenWidth - 54;
         int y = 12;
         drawFlag(graphics, point, x, y, 44, 25, 0xFF000000);
+        if (point.getObjectiveMarker() == CapturePoint.ObjectiveMarker.LOCKED) {
+            drawIcon(graphics, LOCKED, x + 14, y + 5, 16, 64, 0xFFE7E8E9);
+        }
         drawProgress(graphics, point, x, y + 25, 44, 4.5F, 0xFF000000);
 
         int arrows = point.getProgressArrows();

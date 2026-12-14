@@ -43,6 +43,27 @@ class ClientBattleStateLifecycleTest {
         }
     }
 
+    @Test
+    void hudShowsAllDiscoverableMarkersAndDropsPointsMissingFromTheSnapshot() {
+        ClientBattleState state = ClientBattleState.get();
+        state.applyOperation(true, 1, 4, "terminate", java.util.Map.of(), java.util.Map.of(), java.util.Map.of());
+        var point = new CapturePoint.SerializableCapturePoint("D", BlockPos.ZERO,
+            new BlockPos(5, 8, 5), 4, CaptureState.NEUTRAL, DisplayState.NEUTRAL, "", 0);
+        for (var marker : List.of(CapturePoint.ObjectiveMarker.ATTACK, CapturePoint.ObjectiveMarker.DEFEND,
+                                  CapturePoint.ObjectiveMarker.ACTIVE_UNMARKED, CapturePoint.ObjectiveMarker.NONE,
+                                  CapturePoint.ObjectiveMarker.LOCKED)) {
+            state.replaceCapturePoints(List.of(point.withMapPresentation("", marker)));
+            assertEquals(marker, state.pointContainingPosition(BlockPos.ZERO).getObjectiveMarker());
+        }
+        var active = new CapturePoint.SerializableCapturePoint("E", BlockPos.ZERO,
+            new BlockPos(4, 8, 4), 5, CaptureState.NEUTRAL, DisplayState.NEUTRAL, "", 0);
+        state.replaceCapturePoints(List.of(point.withMapPresentation("", CapturePoint.ObjectiveMarker.LOCKED),
+            active.withMapPresentation("", CapturePoint.ObjectiveMarker.ACTIVE_UNMARKED)));
+        assertEquals("E", state.pointContainingPosition(BlockPos.ZERO).getName());
+        state.replaceCapturePoints(List.of());
+        org.junit.jupiter.api.Assertions.assertNull(state.pointContainingPosition(BlockPos.ZERO));
+    }
+
     private static CapturePoint.SerializableCapturePoint point(
             CaptureState captureState, int progress) {
         return new CapturePoint.SerializableCapturePoint(

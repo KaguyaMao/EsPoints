@@ -27,6 +27,15 @@ public class CapturePoint {
     private int progress;                // 占领进度 (0-100)
     private double preciseProgress;      // 按 elapsed tick 积分，避免短检查间隔加速
     private int progressArrows;
+    // Server-side history survives lowering a flag and resets with the round's point instance.
+    private String lastRaasOwner;
+
+    int recordRaasCapture(String team, RaasCaptureRewards rewards) {
+        if (team.equals(lastRaasOwner)) return 0;
+        int tickets = lastRaasOwner == null ? rewards.neutral() : rewards.enemy();
+        lastRaasOwner = team;
+        return tickets;
+    }
     private String flagImage = "";
     private ObjectiveMarker objectiveMarker = ObjectiveMarker.NONE;
     private long capturedStateStartTime; // 已占领状态开始时间（用于进度恢复）
@@ -107,36 +116,35 @@ public class CapturePoint {
      * has the same wall-clock capture duration.
      */
     public void updateStatus(List<? extends Player> playersInPoint, int elapsedTicks) {
+        updateFromCounts(getTeamGroups(playersInPoint), elapsedTicks);
+    }
+
+    void updateFromCounts(Map<String, Integer> teamGroups, int elapsedTicks) {
         if (elapsedTicks < 0) {
             throw new IllegalArgumentException("elapsedTicks must not be negative");
         }
         progressArrows = 0;
         try {
-            ModLogger.debug("更新据点 " + name + " 状态，当前状态: " + state + ", 玩家数量: " + playersInPoint.size());
             
             switch (state) {
                 case NEUTRAL:
-                    handleNeutralState(playersInPoint, elapsedTicks);
-                    break;
                 case CAPTURING_FLAG:
-                    handleCapturingFlagState(playersInPoint, elapsedTicks);
+                case CAPTURING_CONTESTED:
+                    handleNeutralState(teamGroups, elapsedTicks);
                     break;
                 case CONTESTED:
-                    handleContestedState(playersInPoint, elapsedTicks);
-                    break;
-                case CAPTURING_CONTESTED:
-                    handleCapturingContestedState(playersInPoint, elapsedTicks);
+                    handleContestedState(teamGroups, elapsedTicks);
                     break;
                 case CAPTURING_DOWN:
-                    handleCapturingDownState(playersInPoint, elapsedTicks);
+                    handleCapturingDownState(teamGroups, elapsedTicks);
                     break;
                 case CAPTURED:
-                    handleCapturedState(playersInPoint, elapsedTicks);
+                    handleCapturedState(teamGroups, elapsedTicks);
                     break;
             }
             
             // 更新显示状态
-            updateDisplayState(playersInPoint);
+            updateDisplayState();
             
             ModLogger.debug("据点 " + name + " 更新后状态: " + state + ", 显示状态: " + getDisplayState() + ", 进度: " + progress + ", 占领者: " + captorName);
         } catch (Exception e) {
@@ -147,8 +155,7 @@ public class CapturePoint {
     /**
      * 处理中立状态
      */
-    private void handleNeutralState(List<? extends Player> playersInPoint, int elapsedTicks) {
-        Map<String, Integer> teamGroups = getTeamGroups(playersInPoint);
+    private void handleNeutralState(Map<String, Integer> teamGroups, int elapsedTicks) {
         if (teamGroups.isEmpty()) {
             resetToNeutral("据点 " + name + " 保持中立状态，无阵营玩家在点内");
             return;
@@ -158,25 +165,10 @@ public class CapturePoint {
     }
     
     /**
-     * 处理升旗状态
-     */
-    private void handleCapturingFlagState(List<? extends Player> playersInPoint,
-                                          int elapsedTicks) {
-        Map<String, Integer> teamGroups = getTeamGroups(playersInPoint);
-        if (teamGroups.isEmpty()) {
-            resetToNeutral("据点 " + name + " 玩家离开，回到中立状态");
-            return;
-        }
-
-        pushNeutralProgressByMajority(teamGroups, elapsedTicks);
-    }
-    
-    /**
      * 处理争夺状态
      */
-    private void handleContestedState(List<? extends Player> playersInPoint,
+    private void handleContestedState(Map<String, Integer> teamGroups,
                                       int elapsedTicks) {
-        Map<String, Integer> teamGroups = getTeamGroups(playersInPoint);
         if (teamGroups.isEmpty()) {
             // 玩家全部离开，回到已占领状态
             state = CaptureState.CAPTURED;
@@ -189,25 +181,10 @@ public class CapturePoint {
     }
     
     /**
-     * 处理升旗争夺状态
-     */
-    private void handleCapturingContestedState(List<? extends Player> playersInPoint,
-                                               int elapsedTicks) {
-        Map<String, Integer> teamGroups = getTeamGroups(playersInPoint);
-        if (teamGroups.isEmpty()) {
-            resetToNeutral("据点 " + name + " 玩家全部离开，回到中立状态");
-            return;
-        }
-
-        pushNeutralProgressByMajority(teamGroups, elapsedTicks);
-    }
-    
-    /**
      * 处理降旗状态
      */
-    private void handleCapturingDownState(List<? extends Player> playersInPoint,
+    private void handleCapturingDownState(Map<String, Integer> teamGroups,
                                           int elapsedTicks) {
-        Map<String, Integer> teamGroups = getTeamGroups(playersInPoint);
         if (teamGroups.isEmpty()) {
             // 玩家全部离开，根据当前进度决定状态
             if (preciseProgress <= 0.0D) {
@@ -227,20 +204,18 @@ public class CapturePoint {
     /**
      * 处理已占领状态
      */
-    private void handleCapturedState(List<? extends Player> playersInPoint,
+    private void handleCapturedState(Map<String, Integer> teamGroups,
                                      int elapsedTicks) {
+        if (!teamGroups.isEmpty()) {
+            capturedStateStartTime = 0;
+            pushCapturedProgressByMajority(teamGroups, elapsedTicks);
+            return;
+        }
         // 记录已占领状态开始时间
         if (capturedStateStartTime == 0) {
             capturedStateStartTime = System.currentTimeMillis();
         }
         
-        Map<String, Integer> teamGroups = getTeamGroups(playersInPoint);
-        if (teamGroups.isEmpty()) {
-            // 无玩家在场，保持已占领状态
-            ModLogger.debug("据点 " + name + " 无玩家在场，保持已占领状态");
-        } else {
-            pushCapturedProgressByMajority(teamGroups, elapsedTicks);
-        }
         
         // 检查进度是否未满，如果未满且已占领状态持续5秒以上，将进度设置为满
         if (state == CaptureState.CAPTURED && progress < 100) {
@@ -255,19 +230,21 @@ public class CapturePoint {
 
     private void pushNeutralProgressByMajority(Map<String, Integer> teamGroups,
                                                int elapsedTicks) {
-        String majorityTeam = getMajorityTeam(teamGroups);
-        if (majorityTeam == null) {
+        int advantage = attackAdvantage(teamGroups);
+        if (advantage == 0) {
             state = CaptureState.CAPTURING_CONTESTED;
             ModLogger.debug("据点 " + name + " 双方人数相同，升旗进度暂停，队伍数量: " + teamGroups.size());
             return;
         }
 
+        String majorityTeam = advantage > 0 ? EspetroTeamBridge.ATTACK : EspetroTeamBridge.DEFEND;
+        int rate = CaptureProgressIntegrator.multiplier(Math.abs(advantage));
         if (captorName == null || captorName.isEmpty()) {
             captorName = majorityTeam;
         }
 
         if (EspetroTeamBridge.isSameTeam(majorityTeam, captorName)) {
-            changeProgress(1, elapsedTicks);
+            changeProgress(rate, elapsedTicks);
             if (preciseProgress >= 100.0D) {
                 captureForTeam(majorityTeam);
             } else {
@@ -277,7 +254,7 @@ public class CapturePoint {
             return;
         }
 
-        changeProgress(-1, elapsedTicks);
+        changeProgress(-rate, elapsedTicks);
         if (preciseProgress <= 0.0D) {
             captorName = majorityTeam;
             state = CaptureState.CAPTURING_FLAG;
@@ -295,16 +272,18 @@ public class CapturePoint {
             return;
         }
 
-        String majorityTeam = getMajorityTeam(teamGroups);
-        if (majorityTeam == null) {
+        int advantage = attackAdvantage(teamGroups);
+        if (advantage == 0) {
             state = CaptureState.CONTESTED;
             capturedStateStartTime = 0;
             ModLogger.debug("据点 " + name + " 双方人数相同，降旗/恢复进度暂停，队伍数量: " + teamGroups.size());
             return;
         }
 
+        String majorityTeam = advantage > 0 ? EspetroTeamBridge.ATTACK : EspetroTeamBridge.DEFEND;
+        int rate = CaptureProgressIntegrator.multiplier(Math.abs(advantage));
         if (EspetroTeamBridge.isSameTeam(majorityTeam, captorName)) {
-            changeProgress(1, elapsedTicks);
+            changeProgress(rate, elapsedTicks);
             state = CaptureState.CAPTURED;
             if (preciseProgress >= 100.0D) {
                 capturedStateStartTime = 0;
@@ -313,7 +292,7 @@ public class CapturePoint {
             return;
         }
 
-        changeProgress(-1, elapsedTicks);
+        changeProgress(-rate, elapsedTicks);
         capturedStateStartTime = 0;
         if (preciseProgress <= 0.0D) {
             resetToNeutral("据点 " + name + " 被多数方 " + majorityTeam + " 降旗完成，回到中立状态");
@@ -323,23 +302,9 @@ public class CapturePoint {
         }
     }
 
-    private String getMajorityTeam(Map<String, Integer> teamGroups) {
-        String majorityTeam = null;
-        int majorityCount = 0;
-        boolean tied = false;
-
-        for (Map.Entry<String, Integer> entry : teamGroups.entrySet()) {
-            int count = entry.getValue();
-            if (count > majorityCount) {
-                majorityTeam = entry.getKey();
-                majorityCount = count;
-                tied = false;
-            } else if (count == majorityCount) {
-                tied = true;
-            }
-        }
-
-        return majorityCount > 0 && !tied ? majorityTeam : null;
+    private static int attackAdvantage(Map<String, Integer> teamGroups) {
+        return teamGroups.getOrDefault(EspetroTeamBridge.ATTACK, 0)
+            - teamGroups.getOrDefault(EspetroTeamBridge.DEFEND, 0);
     }
 
     private void captureForTeam(String teamName) {
@@ -358,15 +323,11 @@ public class CapturePoint {
         ModLogger.debug(reason);
     }
 
-    private void changeProgress(int direction, int elapsedTicks) {
+    private void changeProgress(int signedRate, int elapsedTicks) {
         double previous = preciseProgress;
         setPreciseProgress(CaptureProgressIntegrator.advance(
-            preciseProgress, direction, elapsedTicks));
-        if (elapsedTicks > 0 && preciseProgress != previous) {
-            double baseStep = CaptureProgressIntegrator.LEGACY_PROGRESS_PER_40_TICKS * elapsedTicks / 40.0D;
-            int count = Math.max(1, Math.min(4, (int) Math.round(Math.abs(preciseProgress - previous) / baseStep)));
-            progressArrows = direction * count;
-        }
+            preciseProgress, signedRate, elapsedTicks));
+        progressArrows = preciseProgress == previous ? 0 : signedRate;
     }
 
     private void setPreciseProgress(double value) {
@@ -377,7 +338,7 @@ public class CapturePoint {
     /**
      * 更新显示状态
      */
-    private void updateDisplayState(List<? extends Player> playersInPoint) {
+    private void updateDisplayState() {
         switch (state) {
             case NEUTRAL:
                 displayState = DisplayState.NEUTRAL;
@@ -385,10 +346,7 @@ public class CapturePoint {
                 captorName = "";
                 break;
             case CAPTURING_FLAG:
-                if (!playersInPoint.isEmpty()) {
-                    displayState = DisplayState.CAPTURING_FLAG_SINGLE;
-                    // 不再在这里修改captorName，captorName由核心状态管理
-                }
+                displayState = DisplayState.CAPTURING_FLAG_SINGLE;
                 break;
             case CONTESTED:
                 displayState = DisplayState.CONTESTED_MULTI;
@@ -448,7 +406,7 @@ public class CapturePoint {
     public String getFlagImage() { return flagImage; }
     public ObjectiveMarker getObjectiveMarker() { return objectiveMarker; }
 
-    public enum ObjectiveMarker { NONE, ATTACK, DEFEND, LOCKED }
+    public enum ObjectiveMarker { NONE, ATTACK, DEFEND, LOCKED, ACTIVE_UNMARKED }
 
     private static String ownerTeam(CaptureState state, String captor) {
         return switch (state) {

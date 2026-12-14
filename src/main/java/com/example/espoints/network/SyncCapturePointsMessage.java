@@ -88,7 +88,7 @@ public class SyncCapturePointsMessage {
      */
     public static void sendToPlayer(ServerPlayer player) {
         try {
-            List<CapturePoint.SerializableCapturePoint> points = CapturePointManager.getInstance().getAllSerializablePoints();
+            List<CapturePoint.SerializableCapturePoint> points = CapturePointManager.getInstance().getSerializablePointsForMap(player);
             NetworkHandler.INSTANCE.send(PacketDistributor.PLAYER.with(() -> player), new SyncCapturePointsMessage(points));
         } catch (Exception e) {
             ModLogger.syncError("Failed to send sync message to player: " + e.getMessage());
@@ -113,8 +113,7 @@ public class SyncCapturePointsMessage {
      */
     public static void broadcastToAll() {
         try {
-            List<CapturePoint.SerializableCapturePoint> points = CapturePointManager.getInstance().getAllSerializablePoints();
-            NetworkHandler.INSTANCE.send(PacketDistributor.ALL.noArg(), new SyncCapturePointsMessage(points));
+            CapturePointManager.getInstance().syncToAllClients();
         } catch (Exception e) {
             ModLogger.syncError("Failed to broadcast sync message: " + e.getMessage());
         }

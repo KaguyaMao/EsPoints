@@ -93,6 +93,38 @@ class ObjectiveLayoutTest {
             () -> ObjectiveLayout.parse(invalidLane));
     }
 
+    @Test
+    void seedSupportsSingleStageAndExplicitLaneSelection() {
+        JsonObject seedDoc = JsonParser.parseString("""
+            {
+              "objectiveMode": "SEED",
+              "raas": {
+                "points": [
+                  {"id":"mid_a","pos1":[0,60,0],"pos2":[8,70,8]},
+                  {"id":"mid_b","pos1":[32,60,0],"pos2":[40,70,8]}
+                ],
+                "lanes": [
+                  {"id":"alpha","stages":[["mid_a"]]},
+                  {"id":"beta","stages":[["mid_b"]]}
+                ]
+              }
+            }
+            """).getAsJsonObject();
+
+        ObjectiveLayout layout = ObjectiveLayout.parse(seedDoc);
+        assertEquals(ObjectiveLayout.Mode.SEED, layout.mode());
+
+        ObjectiveLayout.Selection chosen = layout.select(1L, "beta");
+        assertEquals("SEED", chosen.mode());
+        assertEquals("beta", chosen.laneId());
+        JsonObject reduced = JsonParser.parseString(chosen.capturePointsJson()).getAsJsonObject();
+        assertTrue(reduced.get("raasFrontline").getAsBoolean());
+        assertEquals(1, reduced.get("totalBatches").getAsInt());
+        assertEquals(1, reduced.getAsJsonArray("plannedPoints").size());
+
+        assertThrows(IllegalArgumentException.class, () -> layout.select(1L, "no_such_lane"));
+    }
+
     private static JsonObject aasRoot() {
         return JsonParser.parseString("""
             {

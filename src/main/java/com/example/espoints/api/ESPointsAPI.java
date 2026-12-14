@@ -32,8 +32,10 @@ public final class ESPointsAPI {
     }
 
     public static boolean isRaasFrontline() {
+        String mode = getObjectiveMode();
         return CapturePointManager.getInstance().isRaasFrontline()
-            || "RAAS".equalsIgnoreCase(getObjectiveMode());
+            || "RAAS".equalsIgnoreCase(mode)
+            || "SEED".equalsIgnoreCase(mode);
     }
 
     public static String getSelectedLaneId() {

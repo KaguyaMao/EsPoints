@@ -21,7 +21,7 @@ import java.util.Random;
  * Loads capture-point presets from {@code EsWorld/<map>/Points/*.json}.
  * <p>
  * Each file declares {@code modes: ["AAS","RAAS",...]}. The active map mode
- * (from {@code EsConfig/game.json}) filters candidates; {@code seed} picks one
+ * selected by the vote filters candidates; {@code seed} picks one
  * stably. Falls back to legacy {@code EsConfig/CapturePoints.json} when the
  * Points pool is empty.
  */
@@ -55,11 +55,14 @@ public final class PointsPresetLoader {
             if ("RAAS".equals(raw)) {
                 return "RAAS";
             }
+            if ("SEED".equals(raw)) {
+                return "SEED";
+            }
             if ("AAS".equals(raw) || raw.isEmpty()) {
                 return "AAS";
             }
             throw new IllegalArgumentException(
-                "game.objectiveMode 只能是 AAS 或 RAAS: " + raw);
+                "game.objectiveMode 只能是 AAS、RAAS 或 SEED: " + raw);
         } catch (IOException e) {
             ModLogger.warn("读取 game.json 失败，objectiveMode 回退 AAS: " + e.getMessage());
             return "AAS";
@@ -73,14 +76,38 @@ public final class PointsPresetLoader {
      */
     public static Selection select(Path esConfigDir, String preferredMode, long seed)
         throws IOException {
+        return select(esConfigDir, preferredMode, "", seed);
+    }
+
+    /**
+     * @param esConfigDir {@code EsWorld/<map>/EsConfig}
+     * @param preferredMode AAS, RAAS, or SEED (may be blank → AAS)
+     * @param explicitPreset optional preset filename (e.g. {@code seed_center.json}) requested by admin
+     * @param seed round seed for stable random among matching presets
+     */
+    public static Selection select(Path esConfigDir, String preferredMode, String explicitPreset, long seed)
+        throws IOException {
         String mode = preferredMode == null || preferredMode.isBlank()
             ? "AAS" : preferredMode.trim().toUpperCase(Locale.ROOT);
-        if (!"AAS".equals(mode) && !"RAAS".equals(mode)) {
-            throw new IllegalArgumentException("objectiveMode 只能是 AAS 或 RAAS: " + mode);
+        if (!"AAS".equals(mode) && !"RAAS".equals(mode) && !"SEED".equals(mode)) {
+            throw new IllegalArgumentException("objectiveMode 只能是 AAS、RAAS 或 SEED: " + mode);
         }
 
         Path mapRoot = esConfigDir.getParent();
         Path pointsDir = mapRoot == null ? null : mapRoot.resolve(POINTS_DIR);
+
+        if (explicitPreset != null && !explicitPreset.isBlank()) {
+            Path target = resolveExplicitPreset(esConfigDir, pointsDir, explicitPreset.trim());
+            String json = Files.readString(target, StandardCharsets.UTF_8);
+            JsonObject root = JsonParser.parseString(json).getAsJsonObject();
+            if (!hasPointData(root, mode)) {
+                throw new IOException("指定据点预设 " + target.getFileName() + " 缺少适用于 " + mode + " 的据点数据");
+            }
+            root.addProperty("objectiveMode", mode);
+            ModLogger.info("Points 预设已按管理指定加载: " + target.getFileName() + " (mode=" + mode + ")");
+            return new Selection(mode, target.getFileName().toString(), root.toString(), target);
+        }
+
         List<Path> candidates = listMatchingPresets(pointsDir, mode);
 
         if (!candidates.isEmpty()) {
@@ -110,6 +137,32 @@ public final class PointsPresetLoader {
             + " 的据点预设，且无 " + LEGACY_CAPTURE_FILE);
     }
 
+    private static Path resolveExplicitPreset(Path esConfigDir, Path pointsDir, String presetName)
+        throws IOException {
+        if (presetName.contains("..") || presetName.contains("/") || presetName.contains("\\")) {
+            throw new IOException("非法点位预设文件名: " + presetName);
+        }
+        if (pointsDir != null && Files.isDirectory(pointsDir)) {
+            Path direct = pointsDir.resolve(presetName);
+            if (Files.isRegularFile(direct)) {
+                return direct;
+            }
+            if (!presetName.toLowerCase(Locale.ROOT).endsWith(".json")) {
+                Path withExt = pointsDir.resolve(presetName + ".json");
+                if (Files.isRegularFile(withExt)) {
+                    return withExt;
+                }
+            }
+        }
+        if (LEGACY_CAPTURE_FILE.equalsIgnoreCase(presetName) || "CapturePoints".equalsIgnoreCase(presetName)) {
+            Path legacy = esConfigDir.resolve(LEGACY_CAPTURE_FILE);
+            if (Files.isRegularFile(legacy)) {
+                return legacy;
+            }
+        }
+        throw new IOException("找不到指定的据点预设文件: " + presetName);
+    }
+
     private static List<Path> listMatchingPresets(Path pointsDir, String mode)
         throws IOException {
         List<Path> matched = new ArrayList<>();
@@ -136,15 +189,43 @@ public final class PointsPresetLoader {
         return matched;
     }
 
-    private static boolean modesContain(JsonObject root, String mode) {
-        if (!root.has("modes")) {
-            // Legacy file without modes: treat as both if it has matching content.
-            if ("RAAS".equals(mode)) {
-                return root.has("raas") || "RAAS".equalsIgnoreCase(
-                    getString(root, "objectiveMode", ""));
+    private static boolean hasPointData(JsonObject root, String mode) {
+        if (("RAAS".equals(mode) || "SEED".equals(mode))
+            && root.has("raas") && root.get("raas").isJsonObject()) {
+            JsonObject raas = root.getAsJsonObject("raas");
+            return nonEmpty(raas, "points") && nonEmpty(raas, "lanes");
+        }
+        if ("SEED".equals(mode) && root.has("seed") && root.get("seed").isJsonObject()) {
+            JsonObject seedObj = root.getAsJsonObject("seed");
+            if (nonEmpty(seedObj, "points") && nonEmpty(seedObj, "lanes")) {
+                return true;
             }
-            return root.has("plannedPoints") || "AAS".equalsIgnoreCase(
-                getString(root, "objectiveMode", "AAS"));
+        }
+        return nonEmpty(root, "plannedPoints") || nonEmpty(root, "points") || nonEmpty(root, "capturePoints");
+    }
+
+    private static boolean nonEmpty(JsonObject root, String key) {
+        var value = root.get(key);
+        return value != null && (value.isJsonArray() && value.getAsJsonArray().size() > 0
+            || value.isJsonObject() && value.getAsJsonObject().size() > 0);
+    }
+
+    private static boolean modesContain(JsonObject root, String mode) {
+        if (!hasPointData(root, mode)) return false;
+        if (!root.has("modes")) {
+            String implicitMode = root.has("seed") && root.get("seed").isJsonObject()
+                ? "SEED"
+                : ((root.has("raasFrontline") && root.get("raasFrontline").getAsBoolean()
+                    || root.has("raasSymmetric") && root.get("raasSymmetric").getAsBoolean()) ? "RAAS" : "AAS");
+            String configured = getString(root, "objectiveMode", implicitMode).trim();
+            if ("SEED".equals(mode)) {
+                return "SEED".equalsIgnoreCase(configured);
+            }
+            if ("RAAS".equals(mode)) {
+                return !"SEED".equalsIgnoreCase(configured)
+                    && (root.has("raas") || "RAAS".equalsIgnoreCase(configured));
+            }
+            return configured.isEmpty() || "AAS".equalsIgnoreCase(configured);
         }
         JsonElement element = root.get("modes");
         if (!element.isJsonArray()) {

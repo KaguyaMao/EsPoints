@@ -28,12 +28,14 @@ public final class ObjectiveLayout {
 
     private static final Gson GSON = new Gson();
     public static final int MIN_RAAS_STAGES = 3;
+    public static final int MIN_SEED_STAGES = 1;
     public static final int MAX_RAAS_STAGES = 26;
     private static final Pattern ID_PATTERN = Pattern.compile("[a-z0-9_.-]{1,64}");
 
     public enum Mode {
         AAS,
-        RAAS
+        RAAS,
+        SEED
     }
 
     public record Selection(String mode, String laneId, long seed, String capturePointsJson) {
@@ -61,21 +63,29 @@ public final class ObjectiveLayout {
         }
 
         Mode mode = readMode(source);
-        if (mode != Mode.RAAS) {
+        if (mode == Mode.AAS) {
             validateAas(source);
         }
 
         Map<String, JsonObject> points = new LinkedHashMap<>();
         List<Lane> lanes = new ArrayList<>();
         if (mode != Mode.AAS) {
-            JsonObject raas = requireObject(source, "raas");
-            readPointPool(raas, points);
-            readLanes(raas, points.keySet(), lanes);
+            JsonObject routeObj = (mode == Mode.SEED && (!source.has("raas") || !source.get("raas").isJsonObject())
+                && source.has("seed") && source.get("seed").isJsonObject())
+                ? source.getAsJsonObject("seed")
+                : requireObject(source, "raas");
+            readPointPool(routeObj, points);
+            int minStages = mode == Mode.SEED ? MIN_SEED_STAGES : MIN_RAAS_STAGES;
+            readLanes(routeObj, points.keySet(), lanes, minStages);
         }
         return new ObjectiveLayout(source, mode, points, lanes);
     }
 
     public Selection select(long seed) {
+        return select(seed, "");
+    }
+
+    public Selection select(long seed, String explicitLaneId) {
         Random random = new Random(seed);
 
         if (mode == Mode.AAS) {
@@ -84,7 +94,14 @@ public final class ObjectiveLayout {
             return new Selection("AAS", "", seed, GSON.toJson(round));
         }
 
-        Lane lane = lanes.get(random.nextInt(lanes.size()));
+        Lane lane;
+        if (explicitLaneId != null && !explicitLaneId.isBlank()) {
+            String wanted = explicitLaneId.trim();
+            lane = lanes.stream().filter(l -> l.id.equals(wanted)).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("找不到指定路线: " + wanted));
+        } else {
+            lane = lanes.get(random.nextInt(lanes.size()));
+        }
         JsonArray planned = new JsonArray();
         int letter = 0;
         // 每个阶段内的全部据点进入本局；batch = 阶段号（1-based），供对向推线使用。
@@ -110,7 +127,7 @@ public final class ObjectiveLayout {
         round.addProperty("raasFrontline", true);
         round.remove("raasSymmetric");
         round.add("plannedPoints", planned);
-        return new Selection("RAAS", lane.id, seed, GSON.toJson(round));
+        return new Selection(mode.name(), lane.id, seed, GSON.toJson(round));
     }
 
     public Mode mode() {
@@ -128,8 +145,11 @@ public final class ObjectiveLayout {
         if ("RAAS".equals(raw)) {
             return Mode.RAAS;
         }
+        if ("SEED".equals(raw)) {
+            return Mode.SEED;
+        }
         throw new IllegalArgumentException(
-            "objectiveMode 只能是 AAS 或 RAAS（已移除 RANDOM）: " + raw);
+            "objectiveMode 只能是 AAS、RAAS 或 SEED（已移除 RANDOM）: " + raw);
     }
 
     private static void validateAas(JsonObject source) {
@@ -166,7 +186,7 @@ public final class ObjectiveLayout {
         }
     }
 
-    private static void readLanes(JsonObject raas, Set<String> pointIds, List<Lane> lanes) {
+    private static void readLanes(JsonObject raas, Set<String> pointIds, List<Lane> lanes, int minStages) {
         JsonArray array = requireArray(raas, "lanes");
         Set<String> laneIds = new LinkedHashSet<>();
         for (int i = 0; i < array.size(); i++) {
@@ -180,9 +200,9 @@ public final class ObjectiveLayout {
             }
 
             JsonArray stageArray = requireArray(object, "stages");
-            if (stageArray.size() < MIN_RAAS_STAGES || stageArray.size() > MAX_RAAS_STAGES) {
+            if (stageArray.size() < minStages || stageArray.size() > MAX_RAAS_STAGES) {
                 throw new IllegalArgumentException("RAAS 路线 " + id + " 必须包含 "
-                    + MIN_RAAS_STAGES + " 到 " + MAX_RAAS_STAGES + " 个阶段");
+                    + minStages + " 到 " + MAX_RAAS_STAGES + " 个阶段");
             }
 
             List<List<String>> stages = new ArrayList<>();
@@ -289,5 +309,6 @@ public final class ObjectiveLayout {
     private static void stripRouteConfig(JsonObject root) {
         root.remove("objectiveMode");
         root.remove("raas");
+        root.remove("seed");
     }
 }

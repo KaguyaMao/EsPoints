@@ -50,7 +50,8 @@ description='''${mod_description}'''
 [[dependencies.${mod_id}]]
     modId="esradial"
     mandatory=true
-    versionRange="[${esradial_version}]"
+    # es 系列版本已统一为 1.1.9；依赖范围固定，避免与构建坐标（esradial_version=0.3.3）耦合。
+    versionRange="[1.1.9]"
     ordering="AFTER"
     side="BOTH"
 

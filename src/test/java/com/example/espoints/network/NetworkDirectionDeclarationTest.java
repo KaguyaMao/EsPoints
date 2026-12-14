@@ -12,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class NetworkDirectionDeclarationTest {
     @Test
     void protocolTwentyFourDeclaresDirectionForEveryRegisteredPacket() throws Exception {
-        assertEquals("24", NetworkHandler.PROTOCOL_VERSION);
+        assertEquals("25", NetworkHandler.PROTOCOL_VERSION);
         Path source = Path.of(System.getProperty("user.dir"),
             "src/main/java/com/example/espoints/network/NetworkHandler.java");
         List<String> registrations = Files.readAllLines(source).stream()

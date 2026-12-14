@@ -46,7 +46,7 @@ public class ClientEventHandler {
     
     public static final KeyMapping TACTICAL_MAP_KEY = new KeyMapping(
         KEY_TACTICAL_MAP,
-        GLFW.GLFW_KEY_V,
+        GLFW.GLFW_KEY_M,
         KEY_CATEGORY
     );
     

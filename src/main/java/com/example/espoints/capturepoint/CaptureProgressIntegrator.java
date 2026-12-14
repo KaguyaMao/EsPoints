@@ -15,14 +15,18 @@ public final class CaptureProgressIntegrator {
     private CaptureProgressIntegrator() {
     }
 
-    public static double advance(double current, int direction, int elapsedTicks) {
+    static int multiplier(int advantage) {
+        return advantage == 0 ? 0 : Math.min(4, 1 + advantage / 4);
+    }
+
+    public static double advance(double current, int signedRate, int elapsedTicks) {
         if (!Double.isFinite(current)) {
             throw new IllegalArgumentException("Capture progress must be finite");
         }
-        if (direction < -1 || direction > 1 || elapsedTicks < 0) {
+        if (signedRate < -4 || signedRate > 4 || elapsedTicks < 0) {
             throw new IllegalArgumentException("Invalid capture integration input");
         }
-        return clamp(current + direction * elapsedTicks * PROGRESS_PER_TICK);
+        return clamp(current + signedRate * PROGRESS_PER_TICK * elapsedTicks);
     }
 
     public static int display(double preciseProgress) {

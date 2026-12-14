@@ -67,14 +67,17 @@ public final class ClientBattleState {
         if (player == null) {
             return null;
         }
-        BlockPos pos = player.blockPosition();
+        return pointContainingPosition(player.blockPosition());
+    }
+
+    synchronized CapturePoint pointContainingPosition(BlockPos pos) {
+        CapturePoint locked = null;
         for (CapturePoint point : capturePoints.values()) {
-            if ((!operationModeRunning || point.getBatch() == currentBatch)
-                && point.isPositionInside(pos)) {
-                return point;
-            }
+            if (!point.isPositionInside(pos)) continue;
+            if (point.getObjectiveMarker() != CapturePoint.ObjectiveMarker.LOCKED) return point;
+            if (locked == null) locked = point;
         }
-        return null;
+        return locked;
     }
 
     public synchronized void applyOperation(
