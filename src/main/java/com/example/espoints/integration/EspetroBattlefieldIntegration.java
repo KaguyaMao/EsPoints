@@ -58,7 +58,13 @@ public final class EspetroBattlefieldIntegration {
 
         try {
             long seed = snapshot.objectiveSeed();
-            String configuredMode = PointsPresetLoader.readConfiguredMode(esConfig);
+            // Espetro resolves AAS/RAAS through the map vote and hands the winning
+            // mode over in the snapshot. Only fall back to the map's configured
+            // default when the snapshot carries no mode (e.g. legacy callers).
+            String votedMode = snapshot.objectiveMode() == null ? "" : snapshot.objectiveMode().trim();
+            String configuredMode = votedMode.isEmpty()
+                ? PointsPresetLoader.readConfiguredMode(esConfig)
+                : votedMode.toUpperCase(java.util.Locale.ROOT);
             PointsPresetLoader.Selection preset =
                 PointsPresetLoader.select(esConfig, configuredMode, seed);
             TeamfightJsonConfig.LoadResult points =
