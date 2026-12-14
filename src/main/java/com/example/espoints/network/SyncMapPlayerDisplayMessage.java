@@ -56,8 +56,8 @@ public class SyncMapPlayerDisplayMessage {
      */
     public static void handle(SyncMapPlayerDisplayMessage msg, Supplier<NetworkEvent.Context> ctx) {
         ctx.get().enqueueWork(() -> {
-            // 更新客户端的配置状态
-            MapPlayerDisplayConfig.getInstance().setShowPlayerLocations(msg.showPlayerLocations);
+            // 仅更新客户端内存态，禁止同步包覆写本地 JSON 文件
+            MapPlayerDisplayConfig.getInstance().applySyncedShowPlayerLocations(msg.showPlayerLocations);
             ModLogger.debug("客户端地图玩家显示配置已同步: showPlayerLocations = " + msg.showPlayerLocations);
         });
         ctx.get().setPacketHandled(true);

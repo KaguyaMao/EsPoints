@@ -39,7 +39,8 @@ public class SelectArtillerySupportTargetMessage {
         NetworkEvent.Context context = contextSupplier.get();
         ServerPlayer sender = context.getSender();
         context.enqueueWork(() -> {
-            if (sender == null) {
+            if (sender == null || !RequestRateLimiter.allow(
+                    sender.getUUID(), "select_artillery_target", System.currentTimeMillis(), 1_000L)) {
                 return;
             }
             handleServer(sender, message.x, message.z);

@@ -62,17 +62,6 @@ public class ClientEventHandler {
     private static boolean wasMdReaderKeyPressed = false;
     private static int tacticalMarkerVisibilityTicks;
     
-    /**
-     * 客户端初始化事件，用于创建音频文件夹
-     */
-    @SubscribeEvent
-    public static void onClientSetup(FMLClientSetupEvent event) {
-        // 创建fightBGM文件夹
-        AudioManager.getAudioFilePath();
-        ModLogger.info("已检查并确保fightBGM文件夹存在");
-        event.enqueueWork(TacticalMarkRadialController::initialize);
-    }
-
     @SubscribeEvent
     public static void onClientLoggingOut(ClientPlayerNetworkEvent.LoggingOut event) {
         TacticalMapHUD.getInstance().clearServerSyncedBackgroundState();
@@ -80,6 +69,7 @@ public class ClientEventHandler {
         ClientBattleState.get().clear();
         ClientPlayerIdentityState.get().clear();
         com.example.espoints.tactical.ClientTacticalMarkerState.clear();
+        com.example.espoints.tactical.ArtilleryZoneState.clear();
         tacticalMarkerVisibilityTicks = 0;
     }
     

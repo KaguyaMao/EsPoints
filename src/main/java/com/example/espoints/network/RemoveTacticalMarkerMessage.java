@@ -29,7 +29,8 @@ public class RemoveTacticalMarkerMessage {
         NetworkEvent.Context context = contextSupplier.get();
         ServerPlayer sender = context.getSender();
         context.enqueueWork(() -> {
-            if (sender != null) {
+            if (sender != null && RequestRateLimiter.allow(
+                    sender.getUUID(), "remove_tactical_marker", System.currentTimeMillis(), 250L)) {
                 TacticalMarkerManager.removeOwn(sender, message.markerId);
             }
         });

@@ -10,9 +10,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(value = PingView.class, remap = false)
 public abstract class PingViewMixin {
 
-    @Inject(method = "isExpired", at = @At("HEAD"), cancellable = true)
+    @Inject(method = "isExpired", at = @At("HEAD"), cancellable = true, require = 0)
     private void espoints$serverOwnsLifetime(CallbackInfoReturnable<Boolean> cir) {
-        if (PingWheelMarkerBridge.isManaged((PingView) (Object) this)) {
+        PingView self = (PingView) (Object) this;
+        if (self != null && PingWheelMarkerBridge.isManaged(self)) {
             cir.setReturnValue(false);
         }
     }

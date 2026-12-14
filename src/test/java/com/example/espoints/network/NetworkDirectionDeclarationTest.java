@@ -11,21 +11,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class NetworkDirectionDeclarationTest {
     @Test
-    void protocolFifteenDeclaresDirectionForEveryRegisteredPacket() throws Exception {
-        assertEquals("15", NetworkHandler.PROTOCOL_VERSION);
+    void protocolDeclaresDirectionForEveryRegisteredPacket() throws Exception {
+        assertEquals("20", NetworkHandler.PROTOCOL_VERSION);
         Path source = Path.of(System.getProperty("user.dir"),
             "src/main/java/com/example/espoints/network/NetworkHandler.java");
         List<String> registrations = Files.readAllLines(source).stream()
             .filter(line -> line.contains("INSTANCE.messageBuilder("))
             .toList();
 
-        assertEquals(23, registrations.size());
+        assertEquals(26, registrations.size());
         assertTrue(registrations.stream().allMatch(line ->
             line.contains("NetworkDirection.PLAY_TO_CLIENT")
                 || line.contains("NetworkDirection.PLAY_TO_SERVER")));
-        assertEquals(16, registrations.stream()
+        assertEquals(18, registrations.stream()
             .filter(line -> line.contains("PLAY_TO_CLIENT")).count());
-        assertEquals(7, registrations.stream()
+        assertEquals(8, registrations.stream()
             .filter(line -> line.contains("PLAY_TO_SERVER")).count());
     }
 }

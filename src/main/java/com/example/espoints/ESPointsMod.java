@@ -43,13 +43,7 @@ public class ESPointsMod {
     
     // 客户端专用的HUD实例 - 仅在客户端初始化
     @OnlyIn(Dist.CLIENT)
-    private static com.example.espoints.hud.CapturePointHUD capturePointHUD;
-    @OnlyIn(Dist.CLIENT)
-    private static com.example.espoints.hud.AreaInfoHUD areaInfoHUD;
-    @OnlyIn(Dist.CLIENT)
     private static com.example.espoints.hud.CurrentCapturePointHUD currentCapturePointHUD;
-    @OnlyIn(Dist.CLIENT)
-    private static com.example.espoints.hud.ReinforcementsHUD reinforcementsHUD;
     @OnlyIn(Dist.CLIENT)
     private static com.example.espoints.hud.MessagePopup messagePopup;
 
@@ -79,52 +73,34 @@ public class ESPointsMod {
     private static class ClientModEvents {
         @SubscribeEvent
         public static void registerOverlays(final RegisterGuiOverlaysEvent event) {
-            // 初始化HUD实例（如果还没有初始化）
-            if (capturePointHUD == null) {
-                capturePointHUD = new com.example.espoints.hud.CapturePointHUD();
-                areaInfoHUD = new com.example.espoints.hud.AreaInfoHUD();
+            if (currentCapturePointHUD == null) {
                 currentCapturePointHUD = new com.example.espoints.hud.CurrentCapturePointHUD();
-                reinforcementsHUD = new com.example.espoints.hud.ReinforcementsHUD();
                 messagePopup = com.example.espoints.hud.MessagePopup.getInstance();
             }
             
-            // 注册HUD覆盖层
-            event.registerBelowAll("capture_point_hud", capturePointHUD);
-            event.registerBelowAll("area_info_hud", areaInfoHUD);
             event.registerBelowAll("current_capture_point_hud", currentCapturePointHUD);
-            // V 键小地图不在这里注册 overlay：Forge 的 overlay 列表只能保证「排在其它 overlay 之后」，
-            // 而 Espetro 等模组的 HUD 是在 RenderGuiEvent.Post（整个 overlay 循环之后）绘制的，
-            // overlay 排得再靠后也盖不住它们。因此小地图改由
-            // TacticalMapHUD#onRenderMinimapTopmost（RenderGuiEvent.Post + EventPriority.LOWEST）绘制；
-            // 这里仍提前实例化，确保它在 Forge 事件总线上注册好渲染与滚轮回调。
+            // V 键小地图改由 TacticalMapHUD#onRenderMinimapTopmost（RenderGuiEvent.Post + LOWEST）绘制；
+            // 这里提前实例化确保它在 Forge 事件总线上注册渲染与滚轮回调。
             com.example.espoints.hud.TacticalMapHUD.getInstance();
-            event.registerBelowAll("reinforcements_hud", reinforcementsHUD);
             event.registerBelowAll("message_popup", messagePopup);
         }
     }
     
     private void commonSetup(final FMLCommonSetupEvent event) {
-        // 初始化网络处理器
         NetworkHandler.registerMessages();
-        
-        // 移除了游戏规则，改用命令系统控制地图显示玩家位置
+        com.example.espoints.integration.EsPointsServiceBridge.registerServerServices();
     }
     
     private void clientSetup(final FMLClientSetupEvent event) {
-        // 初始化客户端专用的HUD实例
-        capturePointHUD = new com.example.espoints.hud.CapturePointHUD();
-        areaInfoHUD = new com.example.espoints.hud.AreaInfoHUD();
         currentCapturePointHUD = new com.example.espoints.hud.CurrentCapturePointHUD();
-        reinforcementsHUD = new com.example.espoints.hud.ReinforcementsHUD();
         messagePopup = com.example.espoints.hud.MessagePopup.getInstance();
-        
-        // 客户端初始化
-        LOGGER.info("HCR Points Mod客户端初始化完成！");
-        
-        // 生成教程文件
+        com.example.espoints.client.AudioManager.getAudioFilePath();
+        event.enqueueWork(() -> {
+            com.example.espoints.client.TacticalMarkRadialController.initialize();
+            com.example.espoints.client.EsPointsClientMapService.register();
+        });
+        LOGGER.info("EsPoints 2.0 客户端初始化完成");
         com.example.espoints.util.TutorialManager.generateTutorialFiles();
-        
-        // 注册配置界面
         registerConfigScreens();
     }
     
@@ -151,6 +127,7 @@ public class ESPointsMod {
     @SubscribeEvent
     public void onServerStarted(ServerStartedEvent event) {
         TacticalMarkerManager.reset();
+        com.example.espoints.network.SyncArtilleryZonesMessage.clearAll();
         CapturePointManager.getInstance().resetTransientSyncCaches();
         TeamfightJsonConfig.clearFrozenSnapshot();
         TacticalMapTileService.get().clear();

@@ -58,8 +58,10 @@ public final class ClientTacticalMapTileCache {
     private final PriorityQueue<DecodeJob> pendingDecodes =
         new PriorityQueue<>(DECODE_ORDER);
     private final Map<TacticalMapTileKey, Integer> desiredRanks = new HashMap<>();
-    /** Encoded PNG awaiting render-thread decode+upload; bounded to avoid a first-open burst. */
+    /** 后台线程已解码完成的 NativeImage，待渲染线程按帧预算直接上传 GPU。 */
     private final Deque<PendingUpload> decodedUploadQueue = new ArrayDeque<>();
+    /** 由渲染线程更新、留待 tick 阶段再按预算检查本地磁盘缓存的候选瓦片列表，严禁渲染帧同步读盘。 */
+    private List<TacticalMapTileKey> pendingLocalProbe = List.of();
     private TacticalMapTileService.Descriptor descriptor =
         TacticalMapTileService.Descriptor.EMPTY;
     private TacticalMapPyramidLayout layout;
@@ -342,12 +344,21 @@ public final class ClientTacticalMapTileCache {
         lastDesiredPlanRevision = readinessRevision;
         discardUndesiredQueuedWork();
         lastDesiredPlanAt = System.currentTimeMillis();
-        tryLoadLocalTiles(ordered);
+        // 严禁在渲染帧同步执行 Files.readAllBytes：仅记录待探查列表，交由 tickRequests 阶段分批处理
+        pendingLocalProbe = List.copyOf(ordered);
     }
 
     /** Called from client tick; sends preview/visible/ring in render-produced order. */
     public void tickRequests() {
+        List<TacticalMapTileKey> toProbeLocal;
         List<TacticalMapTileKey> toSend;
+        synchronized (this) {
+            toProbeLocal = pendingLocalProbe;
+            pendingLocalProbe = List.of();
+        }
+        if (!toProbeLocal.isEmpty()) {
+            tryLoadLocalTiles(toProbeLocal);
+        }
         synchronized (this) {
             long now = System.currentTimeMillis();
             long textureBudget = textureBudgetBytes();
@@ -423,24 +434,16 @@ public final class ClientTacticalMapTileCache {
             if (decoding.contains(key)) {
                 return;
             }
-            decoding.add(key);
-            PendingUpload pending = new PendingUpload(
-                key, generation, width, height, encoded);
-            if (preview) {
-                decodedUploadQueue.addFirst(pending);
-            } else if (decodedUploadQueue.size() >= MAX_DECODED_UPLOAD_QUEUE) {
-                PendingUpload evicted = decodedUploadQueue.pollLast();
-                if (evicted != null) {
-                    decoding.remove(evicted.key());
-                    requests.reject(evicted.key(), System.currentTimeMillis());
-                }
-                decodedUploadQueue.addLast(pending);
-            } else {
-                decodedUploadQueue.addLast(pending);
+            // 真正投递给后台 ESPoints-TacticalMapDecode 线程异步解码 PNG，严禁阻塞渲染主线程
+            int priority = preview ? -1 : desiredRanks.getOrDefault(key, Integer.MAX_VALUE / 2);
+            DecodeJob job = new DecodeJob(key, generation, width, height, encoded, priority, ++decodeSequence);
+            if (!enqueueDecode(job)) {
+                requests.reject(key, System.currentTimeMillis());
+                return;
             }
-            ESPointsMod.LOGGER.info(
-                "客户端已收到战术地图瓦片 {} {}x{} ({} bytes, queue={})",
-                key, width, height, encoded.length, decodedUploadQueue.size());
+            ESPointsMod.LOGGER.debug(
+                "客户端已受理战术地图瓦片 {} {}x{} ({} bytes, pendingDecode={})",
+                key, width, height, encoded.length, pendingDecodes.size());
         }
     }
 
@@ -456,15 +459,16 @@ public final class ClientTacticalMapTileCache {
         // Do not bump generation: in-flight preview/decode/upload must still land.
         requests.clear();
         desiredRanks.clear();
+        pendingLocalProbe = List.of();
         pendingDecodes.clear();
         decoding.clear();
-        decodedUploadQueue.clear();
+        closeAndClearUploadQueue();
         lastDesiredPlanAt = 0L;
         lastDesiredPlan = List.of();
         lastDesiredPlanRevision = Long.MIN_VALUE;
     }
 
-    /** Called once per client tick; texture creation is deliberately frame-budgeted. */
+    /** 渲染线程按帧预算仅执行 GPU 纹理上传（PNG 解码已在后台线程完成）。 */
     public void drainUploadQueue(int maximumUploads, long softBudgetNanos) {
         int remaining = Math.max(0, maximumUploads);
         long startedAt = System.nanoTime();
@@ -477,16 +481,8 @@ public final class ClientTacticalMapTileCache {
                 pending = decodedUploadQueue.pollFirst();
             }
             if (pending == null) return;
-            NativeImage image;
-            try {
-                image = decode(pending.encoded(), pending.width(), pending.height());
-            } catch (RuntimeException error) {
-                markDecodeFailed(pending.key());
-                ESPointsMod.LOGGER.warn("战术地图瓦片解码失败: {}", pending.key(), error);
-                continue;
-            }
             long uploadStartedAt = System.nanoTime();
-            register(pending.key(), pending.generation(), image);
+            register(pending.key(), pending.generation(), pending.image());
             uploadLatencyNanos.record(System.nanoTime() - uploadStartedAt);
         }
     }
@@ -552,22 +548,52 @@ public final class ClientTacticalMapTileCache {
         }
     }
 
+    /** 后台线程解码完成后提交给渲染线程上传队列；过期或溢出时立刻释放 NativeImage 堆外内存。 */
     private synchronized void queueDecoded(
             TacticalMapTileKey key, long decodedGeneration, NativeImage image) {
-        // Off-thread NativeImage is not used; accept() queues encoded bytes for
-        // render-thread decode. Close anything a leftover worker still produced.
-        closeImage(image);
-        decoding.remove(key);
+        boolean preview = isPreview(key);
+        if (generation != decodedGeneration
+            || descriptor.session() != key.session() || layout == null
+            || (!preview && !requests.isDesired(key))) {
+            closeImage(image);
+            decoding.remove(key);
+            requests.reject(key, System.currentTimeMillis());
+            return;
+        }
+        PendingUpload pending = new PendingUpload(key, decodedGeneration, image);
+        if (preview) {
+            decodedUploadQueue.addFirst(pending);
+        } else if (decodedUploadQueue.size() >= MAX_DECODED_UPLOAD_QUEUE) {
+            PendingUpload evicted = decodedUploadQueue.pollLast();
+            if (evicted != null) {
+                closeImage(evicted.image());
+                decoding.remove(evicted.key());
+                requests.reject(evicted.key(), System.currentTimeMillis());
+            }
+            decodedUploadQueue.addLast(pending);
+        } else {
+            decodedUploadQueue.addLast(pending);
+        }
+    }
+
+    private void closeAndClearUploadQueue() {
+        while (!decodedUploadQueue.isEmpty()) {
+            PendingUpload pending = decodedUploadQueue.pollFirst();
+            if (pending != null) {
+                closeImage(pending.image());
+            }
+        }
     }
 
     private void releaseAll() {
         requests.clear();
         desiredRanks.clear();
+        pendingLocalProbe = List.of();
         pendingDecodes.clear();
         decoding.clear();
         lastDesiredPlan = List.of();
         lastDesiredPlanRevision = Long.MIN_VALUE;
-        decodedUploadQueue.clear();
+        closeAndClearUploadQueue();
         releaseLayerAtlas();
         for (TextureEntry entry : textures.clear()) {
             release(entry);
@@ -645,6 +671,7 @@ public final class ClientTacticalMapTileCache {
             if (requests.isDesired(pending.key()) || isPreview(pending.key())) {
                 return false;
             }
+            closeImage(pending.image());
             decoding.remove(pending.key());
             return true;
         });
@@ -684,7 +711,7 @@ public final class ClientTacticalMapTileCache {
     }
 
     private record PendingUpload(
-        TacticalMapTileKey key, long generation, int width, int height, byte[] encoded) {
+        TacticalMapTileKey key, long generation, NativeImage image) {
     }
 
     private record DecodeJob(
@@ -704,20 +731,57 @@ public final class ClientTacticalMapTileCache {
     }
 
     private void tryLoadLocalTiles(List<TacticalMapTileKey> keys) {
-        if (keys == null || keys.isEmpty() || !descriptor.present() || layout == null) {
+        if (keys == null || keys.isEmpty()) {
             return;
+        }
+        String sha256;
+        TacticalMapPyramidLayout activeLayout;
+        synchronized (this) {
+            if (!descriptor.present() || layout == null) {
+                return;
+            }
+            sha256 = descriptor.sha256();
+            activeLayout = layout;
         }
         int loaded = 0;
         for (TacticalMapTileKey key : keys) {
             if (loaded >= MAX_LOCAL_LOADS_PER_UPDATE) {
                 break;
             }
-            if (tryLoadLocalTile(key)) {
+            if (tryLoadLocalTileOffLock(key, sha256, activeLayout)) {
                 loaded++;
             }
         }
         if (loaded > 0) {
-            ESPointsMod.LOGGER.info("从本地缓存载入 {} 个战术地图瓦片", loaded);
+            ESPointsMod.LOGGER.debug("从本地缓存载入 {} 个战术地图瓦片", loaded);
+        }
+    }
+
+    private boolean tryLoadLocalTileOffLock(TacticalMapTileKey key, String sha256,
+                                            TacticalMapPyramidLayout activeLayout) {
+        if (key == null) {
+            return false;
+        }
+        synchronized (this) {
+            if (textures.get(key) != null || decoding.contains(key)) {
+                return false;
+            }
+        }
+        Path file = TacticalMapTileService.localTileFile(sha256, key.level(), key.x(), key.y());
+        if (!Files.isRegularFile(file)) {
+            return false;
+        }
+        try {
+            byte[] bytes = Files.readAllBytes(file);
+            int width = activeLayout.tileWidth(key.level(), key.x());
+            int height = activeLayout.tileHeight(key.level(), key.y());
+            accept(key.session(), key.level(), key.x(), key.y(), width, height, bytes);
+            synchronized (this) {
+                return textures.get(key) != null || decoding.contains(key);
+            }
+        } catch (Exception error) {
+            ESPointsMod.LOGGER.debug("本地战术地图瓦片读取失败: {}", file, error);
+            return false;
         }
     }
 

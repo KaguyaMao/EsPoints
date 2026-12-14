@@ -605,10 +605,10 @@ public class TacticalMapHUD implements IGuiOverlay {
             return;
         }
         try {
-            com.sighs.apricityui.render.ImageDrawer.flushBatch();
+            org.esradial.client.RadialUiText.flushBatch();
         } catch (Throwable error) {
             deferredTextFlushFailed = true;
-            ModLogger.error("刷新 AUI 延迟绘制队列失败，坐标尺可能被地图内容盖住", error);
+            ModLogger.error("刷新 EsRadial 文本批次队列失败，坐标尺可能被地图内容盖住", error);
         }
     }
 
@@ -672,23 +672,23 @@ public class TacticalMapHUD implements IGuiOverlay {
                     || System.currentTimeMillis() - artillerySelectionStartedMs > ARTILLERY_SELECTION_TIMEOUT_MS)) {
             endArtillerySelection();
         }
-        // 徐进弹幕：拖动时预览直线（红色）
-        if (artilleryLineDragging && lastInteractiveViewport != null) {
-            double sx = lastInteractiveViewport.screenXd(artilleryLineStartX);
-            double sy = lastInteractiveViewport.screenYd(artilleryLineStartZ);
-            double ex = lastInteractiveViewport.screenXd(artilleryLineEndX);
-            double ey = lastInteractiveViewport.screenYd(artilleryLineEndZ);
-            for (int step = 0; step <= 64; step++) {
-                double t = step / 64.0D;
-                int px = (int) Math.round(sx + (ex - sx) * t);
-                int py = (int) Math.round(sy + (ey - sy) * t);
-                guiGraphics.fill(px, py, px + 2, py + 2, 0xFFE04040);
-            }
-        }
         compactEmbeddedRendering = true;
         try {
             renderMapArea(guiGraphics, mapLeft, mapTop, mapWidth, mapHeight,
                 "战术地图 " + getRangeText() + " 鼠标滚轮缩放", true, partialTick);
+            // 徐进弹幕预览线必须在 renderMapArea 之后绘制，避免被底图完全遮挡
+            if (artilleryLineDragging && lastInteractiveViewport != null) {
+                float sx = (float) lastInteractiveViewport.screenXd(artilleryLineStartX);
+                float sy = (float) lastInteractiveViewport.screenYd(artilleryLineStartZ);
+                float ex = (float) lastInteractiveViewport.screenXd(artilleryLineEndX);
+                float ey = (float) lastInteractiveViewport.screenYd(artilleryLineEndZ);
+                guiGraphics.enableScissor(mapLeft, mapTop, mapLeft + mapWidth, mapTop + mapHeight);
+                try {
+                    org.esradial.es.client.ui.EsPaint.line(guiGraphics, sx, sy, ex, ey, 2.0f, 0xFFE04040);
+                } finally {
+                    guiGraphics.disableScissor();
+                }
+            }
         } finally {
             compactEmbeddedRendering = false;
         }
@@ -1326,7 +1326,7 @@ public class TacticalMapHUD implements IGuiOverlay {
         }
     }
 
-    /** 圆：扫描线填充 + 红色描边 + 中心火炮图标。 */
+    /** 圆：采用 EsPaint 单批 GPU 顶点绘制圆盘与描边 + 中心火炮图标，消除逐像素软件光栅化。 */
     private void drawArtilleryCircle(GuiGraphics graphics, MapViewport viewport,
                                      com.example.espoints.tactical.ArtilleryZoneState.Zone zone,
                                      int clipL, int clipT, int clipR, int clipB) {
@@ -1338,18 +1338,17 @@ public class TacticalMapHUD implements IGuiOverlay {
         }
         radiusPixels = Math.max(2.0D, radiusPixels);
 
-        int segments = 48;
-        double[] xs = new double[segments];
-        double[] ys = new double[segments];
-        for (int i = 0; i < segments; i++) {
-            double angle = Math.PI * 2.0D * i / segments;
-            xs[i] = centerX + Math.cos(angle) * radiusPixels;
-            ys[i] = centerY + Math.sin(angle) * radiusPixels;
-        }
-        fillConvexPolygon(graphics, xs, ys, ARTILLERY_FILL, clipL, clipT, clipR, clipB);
-        for (int i = 0; i < segments; i++) {
-            int j = (i + 1) % segments;
-            drawZoneLine(graphics, xs[i], ys[i], xs[j], ys[j], ARTILLERY_BORDER, clipL, clipT, clipR, clipB);
+        graphics.enableScissor(clipL, clipT, clipR, clipB);
+        try {
+            int segs = Math.max(24, Math.min(64, (int) Math.round(radiusPixels * 1.5)));
+            org.esradial.es.client.ui.EsPaint.filledCircle(
+                graphics, (float) centerX, (float) centerY, (float) radiusPixels, segs, ARTILLERY_FILL);
+            org.esradial.es.client.ui.EsPaint.arcRing(
+                graphics, (float) centerX, (float) centerY,
+                Math.max(0f, (float) radiusPixels - 1.2f), (float) radiusPixels,
+                0.0, Math.PI * 2.0, segs, ARTILLERY_BORDER);
+        } finally {
+            graphics.disableScissor();
         }
         if (zone.icon() != null) {
             int size = 4;   // 图标为原来的 1/4
@@ -1430,21 +1429,15 @@ public class TacticalMapHUD implements IGuiOverlay {
         }
     }
 
-    /** 区域描边：用一串小矩形近似线段。 */
+    /** 区域描边：采用 EsPaint 单四边形 GPU 线段 + 裁剪框，避免逐像素 fill。 */
     private static void drawZoneLine(GuiGraphics graphics, double x1, double y1, double x2, double y2,
                                      int color, int clipL, int clipT, int clipR, int clipB) {
-        double dx = x2 - x1;
-        double dy = y2 - y1;
-        double length = Math.sqrt(dx * dx + dy * dy);
-        int steps = (int) Math.max(1.0D, Math.ceil(length));
-        for (int i = 0; i <= steps; i++) {
-            double t = (double) i / steps;
-            int px = (int) Math.round(x1 + dx * t);
-            int py = (int) Math.round(y1 + dy * t);
-            if (px < clipL || px >= clipR || py < clipT || py >= clipB) {
-                continue;
-            }
-            graphics.fill(px, py, px + 1, py + 1, color);   // 细描边：只画 1 像素
+        graphics.enableScissor(clipL, clipT, clipR, clipB);
+        try {
+            org.esradial.es.client.ui.EsPaint.line(
+                graphics, (float) x1, (float) y1, (float) x2, (float) y2, 1.0f, color);
+        } finally {
+            graphics.disableScissor();
         }
     }
 
@@ -1928,7 +1921,8 @@ public class TacticalMapHUD implements IGuiOverlay {
     private void renderMapLabel(GuiGraphics guiGraphics, String id, int priority,
                                 String text, double x, double y,
                                 int offsetX, int offsetY, int color) {
-        if (id == null || !id.startsWith("capture:") || text == null || text.isBlank()) {
+        if (id == null || !(id.startsWith("capture:") || id.startsWith("tactical:"))
+                || text == null || text.isBlank()) {
             return;
         }
         var font = Minecraft.getInstance().font;
@@ -3481,36 +3475,7 @@ public class TacticalMapHUD implements IGuiOverlay {
      * @param color 颜色
      */
     private void drawLine(GuiGraphics guiGraphics, int x1, int y1, int x2, int y2, int color) {
-        // 使用Bresenham算法绘制线
-        int dx = Math.abs(x2 - x1);
-        int dy = Math.abs(y2 - y1);
-        
-        int sx = x1 < x2 ? 1 : -1;
-        int sy = y1 < y2 ? 1 : -1;
-        
-        int err = dx - dy;
-        int e2;
-        
-        int x = x1;
-        int y = y1;
-        
-        while (true) {
-            // 绘制当前点
-            guiGraphics.fill(x, y, x + 1, y + 1, color);
-            
-            // 检查是否到达终点
-            if (x == x2 && y == y2) break;
-            
-            e2 = 2 * err;
-            if (e2 > -dy) {
-                err -= dy;
-                x += sx;
-            }
-            if (e2 < dx) {
-                err += dx;
-                y += sy;
-            }
-        }
+        org.esradial.es.client.ui.EsPaint.line(guiGraphics, x1, y1, x2, y2, 1.0f, color);
     }
     
     /**

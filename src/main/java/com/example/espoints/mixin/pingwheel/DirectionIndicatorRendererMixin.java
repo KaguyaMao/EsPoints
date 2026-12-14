@@ -12,12 +12,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(value = DirectionIndicatorRenderer.class, remap = false)
 public abstract class DirectionIndicatorRendererMixin {
 
-    @Inject(method = "draw", at = @At("HEAD"))
+    @Inject(method = "draw", at = @At("HEAD"), require = 0)
     private static void espoints$begin(DrawContext context, PingView ping, CallbackInfo ci) {
-        PingWheelMarkerBridge.beginRender(ping);
+        if (ping != null) {
+            PingWheelMarkerBridge.beginRender(ping);
+        }
     }
 
-    @Inject(method = "draw", at = @At("RETURN"))
+    @Inject(method = "draw", at = @At("RETURN"), require = 0)
     private static void espoints$end(DrawContext context, PingView ping, CallbackInfo ci) {
         PingWheelMarkerBridge.endRender();
     }

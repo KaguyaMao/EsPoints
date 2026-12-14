@@ -73,19 +73,8 @@ public final class SyncTacticalMapTileMessage {
                               Supplier<NetworkEvent.Context> contextSupplier) {
         NetworkEvent.Context context = contextSupplier.get();
         context.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT,
-            () -> () -> runOnClientThread(message)));
+            () -> () -> applyOnClient(message)));
         context.setPacketHandled(true);
-    }
-
-    private static void runOnClientThread(SyncTacticalMapTileMessage message) {
-        try {
-            Class<?> minecraft = Class.forName("net.minecraft.client.Minecraft");
-            Object instance = minecraft.getMethod("getInstance").invoke(null);
-            minecraft.getMethod("execute", Runnable.class)
-                .invoke(instance, (Runnable) () -> applyOnClient(message));
-        } catch (ReflectiveOperationException error) {
-            applyOnClient(message);
-        }
     }
 
     private static void applyOnClient(SyncTacticalMapTileMessage message) {
@@ -116,7 +105,9 @@ public final class SyncTacticalMapTileMessage {
         SyncTacticalMapTileMessage message = new SyncTacticalMapTileMessage(
             session, level, x, y, width, height, bytes);
         if (player.connection != null && player.connection.connection.isMemoryConnection()) {
-            DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> runOnClientThread(message));
+            // 集成单人服直接内存投递即可，避免再走一次网络通道造成双发与重复解码
+            DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> applyOnClient(message));
+            return;
         }
         NetworkHandler.INSTANCE.send(
             PacketDistributor.PLAYER.with(() -> player), message);

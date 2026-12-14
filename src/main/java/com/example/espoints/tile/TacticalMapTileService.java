@@ -913,23 +913,37 @@ public final class TacticalMapTileService {
         if (view == null || state == null) {
             return same.get(0);
         }
-        try {
-            var tree = com.hexagram2021.tetrachordlib.core.container.KDTree
-                .<TacticalMapTileKey, Double>newLinkedKDTree(2);
-            for (TacticalMapTileKey key : same) {
-                double[] center = tileCenter(state.layout, key);
-                tree.insert(com.hexagram2021.tetrachordlib.core.container.KDTree.BuildNode.of(
-                    key, new com.hexagram2021.tetrachordlib.core.container.impl.DoublePosition(
-                        center[0], center[1])));
-            }
-            var closest = tree.findClosest(
-                new com.hexagram2021.tetrachordlib.core.container.impl.DoublePosition(
-                    (view.minX + view.maxX) * 0.5D,
-                    (view.minY + view.maxY) * 0.5D));
-            return closest == null ? same.get(0) : closest.other();
-        } catch (RuntimeException ignored) {
-            return same.get(0);
+        return pickNearestTile(same, state.layout,
+            (view.minX + view.maxX) * 0.5D,
+            (view.minY + view.maxY) * 0.5D);
+    }
+
+    /**
+     * 零分配欧氏距离平方线性扫描选取最靠近视口中心的瓦片（单批仅数个瓦片，
+     * 远快于每 tick 动态构造 TetrachordLib KDTree，且彻底解除对 TetrachordLib 的依赖）。
+     */
+    static TacticalMapTileKey pickNearestTile(List<TacticalMapTileKey> candidates,
+                                              TacticalMapPyramidLayout layout,
+                                              double targetX, double targetY) {
+        if (candidates == null || candidates.isEmpty()) {
+            return null;
         }
+        if (layout == null || candidates.size() == 1) {
+            return candidates.get(0);
+        }
+        TacticalMapTileKey best = candidates.get(0);
+        double bestDistSq = Double.POSITIVE_INFINITY;
+        for (TacticalMapTileKey key : candidates) {
+            double[] center = tileCenter(layout, key);
+            double dx = center[0] - targetX;
+            double dy = center[1] - targetY;
+            double distSq = dx * dx + dy * dy;
+            if (distSq < bestDistSq) {
+                bestDistSq = distSq;
+                best = key;
+            }
+        }
+        return best;
     }
 
     private static double[] tileCenter(TacticalMapPyramidLayout layout,

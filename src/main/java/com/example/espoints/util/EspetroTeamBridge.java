@@ -9,6 +9,9 @@ import net.minecraft.world.scores.Team;
 import java.lang.reflect.Method;
 import java.util.Locale;
 import org.espetro.api.EspetroAPI;
+import org.esradial.es.api.EsServices;
+import org.esradial.es.api.MatchContextService;
+import org.esradial.es.model.TeamSide;
 
 /**
  * Normalizes HCRpoints team logic to Espetro's canonical ATTACK/DEFEND sides.
@@ -70,6 +73,14 @@ public final class EspetroTeamBridge {
         String scoreboardTeam = getScoreboardTeam(player.getTeam());
         if (scoreboardTeam != null) {
             return scoreboardTeam;
+        }
+
+        MatchContextService matchContext = EsServices.find(MatchContextService.class).orElse(null);
+        if (matchContext != null) {
+            TeamSide side = matchContext.playerTeam(player.getUUID());
+            if (side != null) {
+                return side.id();
+            }
         }
 
         String espetroTeam = getEspetroPlayerTeam(player);
@@ -299,7 +310,14 @@ public final class EspetroTeamBridge {
 
     /** 服务端权威权限：指挥官、小队长、火力组组长或合法载具座位（EspetroAPI.canPlacePing）。 */
     public static boolean canPlaceTacticalMarker(ServerPlayer player) {
-        return player != null && EspetroAPI.canPlacePing(player);
+        if (player == null) {
+            return false;
+        }
+        MatchContextService matchContext = EsServices.find(MatchContextService.class).orElse(null);
+        if (matchContext != null) {
+            return matchContext.canPlacePing(player);
+        }
+        return EspetroAPI.canPlacePing(player);
     }
 
     /**
@@ -337,6 +355,10 @@ public final class EspetroTeamBridge {
     public static int getPlayerSquadId(ServerPlayer player) {
         if (player == null) {
             return com.example.espoints.tactical.TacticalMarker.NO_SQUAD;
+        }
+        MatchContextService matchContext = EsServices.find(MatchContextService.class).orElse(null);
+        if (matchContext != null) {
+            return matchContext.playerSquadId(player.getUUID());
         }
         Integer fromApi = invokeStaticIntIfPresent(ESPETRO_API_CLASS_NAME, "getPlayerSquadId",
             new Class<?>[] {java.util.UUID.class}, player.getUUID());
@@ -389,6 +411,10 @@ public final class EspetroTeamBridge {
     }
 
     private static boolean isCommanderInternal(ServerPlayer player) {
+        MatchContextService matchContext = EsServices.find(MatchContextService.class).orElse(null);
+        if (matchContext != null) {
+            return matchContext.isCommander(player.getUUID());
+        }
         if (invokeStaticBoolean(ESPETRO_API_CLASS_NAME, "isCommander",
                 new Class<?>[] {java.util.UUID.class}, player.getUUID())) {
             return true;
@@ -414,6 +440,10 @@ public final class EspetroTeamBridge {
     }
 
     private static boolean isSquadLeader(ServerPlayer player) {
+        MatchContextService matchContext = EsServices.find(MatchContextService.class).orElse(null);
+        if (matchContext != null) {
+            return matchContext.isSquadLeader(player.getUUID());
+        }
         if (invokeStaticBoolean(ESPETRO_API_CLASS_NAME, "isSquadLeader",
                 new Class<?>[] {java.util.UUID.class}, player.getUUID())) {
             return true;

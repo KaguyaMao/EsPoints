@@ -20,6 +20,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
+import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -27,6 +28,8 @@ import net.minecraftforge.fml.LogicalSide;
 import net.minecraftforge.fml.ModList;
 import org.espetro.api.EspetroAPI;
 import org.espetro.api.TacticalMapStateSnapshot;
+import org.esradial.es.api.event.EsObjectiveEvent;
+import org.esradial.es.model.TeamSide;
 
 import java.lang.reflect.Method;
 import java.util.*;
@@ -749,10 +752,10 @@ public class CapturePointManager {
         
         ModLogger.info("行动结束：" + canonicalWinner + " 胜利，" + canonicalLoser + " 失败");
 
-        try {
-            EspetroAPI.notifyObjectiveVictory(canonicalWinner);
-        } catch (Throwable t) {
-            ModLogger.warn("通知 Espetro 据点胜利失败: " + t.getMessage());
+        TeamSide winnerSide = TeamSide.parseNullable(canonicalWinner);
+        if (winnerSide != null) {
+            MinecraftForge.EVENT_BUS.post(
+                new EsObjectiveEvent.Victory(winnerSide, "loop".equalsIgnoreCase(endBehavior)));
         }
         
         // 发送停止音频的消息，让音频在5秒内逐渐减小音量到停止播放
@@ -1139,6 +1142,11 @@ public class CapturePointManager {
         
         // 如果所有据点都被进攻方占领，处理批次推进或结束
         if (allCapturedByAttacker) {
+            TeamSide capturerSide = TeamSide.parseNullable(attackerTeam);
+            if (capturerSide != null) {
+                MinecraftForge.EVENT_BUS.post(
+                    new EsObjectiveEvent.BatchCompleted(currentBatch, capturerSide));
+            }
             // 每完成一个批次，给进攻方增加配置的兵力
             int batchReward = Math.max(0, attackBatchCompletionReinforcement);
             if (batchReward > 0 && grantEspetroAttackReinforcement(batchReward)) {
@@ -1725,10 +1733,27 @@ public class CapturePointManager {
                             }
                             capturedInfoMap.put(point.getName(), new CapturedInfo(captorName, scoreSpamCheckTime));
                             lastLostCaptureTime.remove(point.getName());
+                            TeamSide ownerSide = TeamSide.parseNullable(captorName);
+                            if (ownerSide != null) {
+                                MinecraftForge.EVENT_BUS.post(new EsObjectiveEvent.Captured(
+                                    point.getName(), ownerSide, TeamSide.parseNullable(oldCaptorName)));
+                            }
                         }
                     } else if (oldState == CaptureState.CAPTURED && point.getState() != CaptureState.CAPTURED) {
                         lastLostCaptureTime.put(point.getName(), System.currentTimeMillis());
                         capturedInfoMap.remove(point.getName());
+                        if (point.getState() == CaptureState.NEUTRAL
+                            && oldCaptorName != null && !oldCaptorName.isBlank()) {
+                            TeamSide prevSide = TeamSide.parseNullable(oldCaptorName);
+                            MinecraftForge.EVENT_BUS.post(new EsObjectiveEvent.Neutralized(
+                                point.getName(), prevSide, prevSide == null ? null : prevSide.opposite()));
+                        }
+                    } else if (oldState != CaptureState.NEUTRAL
+                            && point.getState() == CaptureState.NEUTRAL
+                            && oldCaptorName != null && !oldCaptorName.isBlank()) {
+                        TeamSide prevSide = TeamSide.parseNullable(oldCaptorName);
+                        MinecraftForge.EVENT_BUS.post(new EsObjectiveEvent.Neutralized(
+                            point.getName(), prevSide, prevSide == null ? null : prevSide.opposite()));
                     } else if (point.getState() == CaptureState.CAPTURED
                             && !oldCaptorName.equals(point.getCaptorName())) {
                         String captorName = point.getCaptorName();
@@ -1736,8 +1761,22 @@ public class CapturePointManager {
                             capturedInfoMap.put(point.getName(),
                                 new CapturedInfo(captorName, System.currentTimeMillis()));
                             lastLostCaptureTime.remove(point.getName());
+                            TeamSide ownerSide = TeamSide.parseNullable(captorName);
+                            if (ownerSide != null) {
+                                MinecraftForge.EVENT_BUS.post(new EsObjectiveEvent.Captured(
+                                    point.getName(), ownerSide, TeamSide.parseNullable(oldCaptorName)));
+                            }
                         }
                     }
+                }
+
+                // 争夺/拉锯脉冲：发布标准领域事件供 Espetro 计分系统记分（取代原 ContestedScoringMixin）
+                if (!playersInPoint.isEmpty() && (point.getState() == CaptureState.CONTESTED
+                        || point.getState() == CaptureState.CAPTURING_CONTESTED
+                        || point.getState() == CaptureState.CAPTURING_DOWN
+                        || point.getState() == CaptureState.CAPTURING_FLAG)) {
+                    MinecraftForge.EVENT_BUS.post(new EsObjectiveEvent.ContestedTick(
+                        point.getName(), playersInPoint, elapsedTicks));
                 }
 
                 if (point.getState() == CaptureState.CAPTURED) {
@@ -1831,6 +1870,28 @@ public class CapturePointManager {
             serializedPoints.add(point.toSerializable());
         }
         return serializedPoints;
+    }
+
+    /**
+     * 按发送者阵营与权限返回据点总览数据：
+     * 行动模式运行中，普通玩家（权限 < 2 且非旁观）强制遵守 AAS/RAAS 战争迷雾规则，
+     * 仅 OP（权限 >= 2）或非行动模式可查看全部未揭示据点。
+     */
+    public List<CapturePoint.SerializableCapturePoint> getOverviewSerializablePointsFor(ServerPlayer viewer) {
+        if (viewer == null) {
+            return List.of();
+        }
+        if (shouldFilterOverviewFogOfWar(operationModeRunning, viewer.hasPermissions(2), viewer.isSpectator())) {
+            return getSerializablePointsForMap(viewer);
+        }
+        return getOverviewSerializablePoints();
+    }
+
+    /** 纯规则判定，供单元测试覆盖战争迷雾门禁。 */
+    public static boolean shouldFilterOverviewFogOfWar(boolean operationRunning,
+                                                       boolean isOperator,
+                                                       boolean isSpectator) {
+        return operationRunning && !isOperator && !isSpectator;
     }
 
     /**
@@ -2907,6 +2968,7 @@ public class CapturePointManager {
         Player player = event.getEntity();
         com.example.espoints.network.RequestTacticalMapTileMessage.clearPlayer(player.getUUID());
         com.example.espoints.network.RequestRateLimiter.clearPlayer(player.getUUID());
+        com.example.espoints.tactical.TacticalMarkerManager.clearPlayerCooldown(player.getUUID());
         playerNameMap.remove(player.getUUID());
         playerTeamNameMap.remove(player.getUUID());
         playerEnterTimeByPoint.remove(player.getUUID());

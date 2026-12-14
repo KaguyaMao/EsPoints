@@ -27,43 +27,22 @@ description='''${mod_description}'''
     side="BOTH"
 
 [[dependencies.${mod_id}]]
-    modId="tetrachordlib"
+    modId="esradial"
     mandatory=true
-    versionRange="[${tetrachord_version}]"
+    versionRange="[1.0.0,2.0.0)"
     ordering="AFTER"
     side="BOTH"
 
 [[dependencies.${mod_id}]]
     modId="espetro"
     mandatory=true
-    versionRange="[${espetro_version}]"
+    versionRange="[2.0.0,3.0.0)"
     ordering="AFTER"
     side="BOTH"
 
 [[dependencies.${mod_id}]]
     modId="pingwheel"
     mandatory=true
-    versionRange="[${pingwheel_version}]"
+    versionRange="[1.12.0,2.0.0)"
     ordering="AFTER"
-    side="BOTH"
-
-[[dependencies.${mod_id}]]
-    modId="esradial"
-    mandatory=true
-    versionRange="[${esradial_version}]"
-    ordering="AFTER"
-    side="BOTH"
-
-[[dependencies.${mod_id}]]
-    modId="apricityui"
-    mandatory=true
-    versionRange="[${apricityui_version}]"
-    ordering="AFTER"
-    side="BOTH"
-
-[[dependencies.${mod_id}]]
-    modId="oelib"
-    mandatory=true
-    versionRange="[${oelib_version},)"
-    ordering="AFTER"
-    side="BOTH"
+    side="CLIENT"

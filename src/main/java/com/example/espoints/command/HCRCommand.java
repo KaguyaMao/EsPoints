@@ -37,6 +37,7 @@ public class HCRCommand {
                     .executes(HCRCommand::executeHelp))
                 // 新增send命令，向指定玩家发送消息弹窗
                 .then(Commands.literal("send")
+                    .requires(source -> hasPermission(source, 2))
                     .then(Commands.argument("player", StringArgumentType.word())
                         .suggests(HCRCommand::suggestExistingPlayers)
                         .then(Commands.argument("borderColor", StringArgumentType.word())
@@ -45,16 +46,19 @@ public class HCRCommand {
                                 .executes(HCRCommand::executeSend)))))
                 // 新增playsound命令，用于直接播放音频
                 .then(Commands.literal("playsound")
+                    .requires(source -> hasPermission(source, 2))
                     .then(Commands.argument("soundName", StringArgumentType.word())
                         .suggests(HCRCommand::suggestSoundNames)
                         .executes(HCRCommand::executePlaySound)))
                 // 新增mapctrl命令，控制地图是否显示玩家位置
                 .then(Commands.literal("mapctrl")
+                    .requires(source -> hasPermission(source, 2))
                     .then(Commands.argument("state", StringArgumentType.word())
                         .suggests(HCRCommand::suggestBooleanValues)
                         .executes(HCRCommand::executeMapCtrl)))
                 // 新增reload命令，重新加载配置文件
                 .then(Commands.literal("reload")
+                    .requires(source -> hasPermission(source, 2))
                     .executes(HCRCommand::executeReload))
                 // 新增teamfight子命令，用于行动攻防模式
                 .then(Commands.literal("teamfight")

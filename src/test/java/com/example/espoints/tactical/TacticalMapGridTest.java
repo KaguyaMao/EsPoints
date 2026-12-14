@@ -39,7 +39,7 @@ class TacticalMapGridTest {
         assertEquals("(N,1,1,1)", new TacticalMapGrid(0,0,8000,8000).address(3900,0).orElseThrow().label());
     }
     @Test void fractionalSmallCellsDoNotAccumulateRoundingDrift() {
-        var wide = new TacticalMapGrid(-10000,-10000,100000,100000);
+        var wide = new TacticalMapGrid(-10000,-10000,200000,200000);
         for (int i = 0; i < 5000; i++) {
             double x = -10000 + (i + .5) * TacticalMapGrid.SMALL;
             var a = wide.address(x,-10000).orElseThrow();

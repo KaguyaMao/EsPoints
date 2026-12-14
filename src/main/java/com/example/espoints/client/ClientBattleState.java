@@ -68,13 +68,36 @@ public final class ClientBattleState {
             return null;
         }
         BlockPos pos = player.blockPosition();
+        boolean raas = com.example.espoints.api.ESPointsAPI.isRaasFrontline();
         for (CapturePoint point : capturePoints.values()) {
-            if ((!operationModeRunning || point.getBatch() == currentBatch)
-                && point.isPositionInside(pos)) {
+            if (!point.isPositionInside(pos)) {
+                continue;
+            }
+            if (isPointHudVisible(operationModeRunning, currentBatch, point.getBatch(), raas,
+                    point.getProgress(), point.getState() != com.example.espoints.capturepoint.CaptureState.CAPTURED)) {
                 return point;
             }
         }
         return null;
+    }
+
+    /**
+     * 判定玩家站立据点是否应显示右上角占点 HUD（纯逻辑，供单元测试验证）。
+     *
+     * <p>修复 RAAS 2+ 阶段时双方前线批次不等于 {@code currentBatch} 导致 HUD 消失的问题：
+     * RAAS 下服务端已按阵营迷雾过滤，客户端收到的点均允许显示；AAS 下允许当前及已推进批次，
+     * 或任何处于争夺/非满进度状态的据点。</p>
+     */
+    public static boolean isPointHudVisible(boolean operationRunning, int currentBatch,
+                                            int pointBatch, boolean raasMode,
+                                            int progress, boolean notFullyCaptured) {
+        if (!operationRunning || raasMode) {
+            return true;
+        }
+        if (pointBatch <= currentBatch) {
+            return true;
+        }
+        return notFullyCaptured || (progress > 0 && progress < 100);
     }
 
     public synchronized void applyOperation(

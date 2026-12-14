@@ -8,6 +8,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.network.NetworkEvent;
 import net.minecraftforge.network.PacketDistributor;
+import org.esradial.es.net.CodecBounds;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -57,19 +58,19 @@ public class SyncArtilleryZonesMessage {
     }
 
     public static SyncArtilleryZonesMessage decode(FriendlyByteBuf buf) {
-        int count = Math.min(buf.readVarInt(), 64);
+        int count = CodecBounds.requireCount(buf.readVarInt(), 64, "artilleryZones");
         List<ArtilleryZoneState.Zone> list = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             String kind = buf.readUtf(16);
-            double x = buf.readDouble();
-            double z = buf.readDouble();
-            double endX = buf.readDouble();
-            double endZ = buf.readDouble();
-            double radius = buf.readDouble();
+            double x = CodecBounds.requireFiniteCoord(buf.readDouble(), "artilleryZone.x");
+            double z = CodecBounds.requireFiniteCoord(buf.readDouble(), "artilleryZone.z");
+            double endX = CodecBounds.requireFiniteCoord(buf.readDouble(), "artilleryZone.endX");
+            double endZ = CodecBounds.requireFiniteCoord(buf.readDouble(), "artilleryZone.endZ");
+            double radius = CodecBounds.requireFiniteRange(buf.readDouble(), 0.0D, 4096.0D, "artilleryZone.radius");
             String icon = buf.readUtf(256);
             long endAtMs = buf.readVarLong();
             String dimension = buf.readUtf(128);
-            list.add(new ArtilleryZoneState.Zone(kind, x, z, endX, endZ, radius,
+            list.add(new ArtilleryZoneState.Zone(kind, x, z, endX, endZ, Math.max(1.0D, radius),
                 icon.isBlank() ? null : ResourceLocation.tryParse(icon), endAtMs, dimension));
         }
         return new SyncArtilleryZonesMessage(list);
@@ -146,6 +147,20 @@ public class SyncArtilleryZonesMessage {
         if (normalized != null) {
             synchronized (TEAM_ZONES) {
                 TEAM_ZONES.remove(normalized);
+            }
+        }
+    }
+
+    /** 战场清理/开服重置时清空全部队伍的火炮覆盖区并向全服客户端同步清空状态。 */
+    public static void clearAll() {
+        synchronized (TEAM_ZONES) {
+            TEAM_ZONES.clear();
+        }
+        MinecraftServer server = net.minecraftforge.server.ServerLifecycleHooks.getCurrentServer();
+        if (server != null) {
+            SyncArtilleryZonesMessage empty = new SyncArtilleryZonesMessage(List.of());
+            for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+                NetworkHandler.INSTANCE.send(PacketDistributor.PLAYER.with(() -> player), empty);
             }
         }
     }

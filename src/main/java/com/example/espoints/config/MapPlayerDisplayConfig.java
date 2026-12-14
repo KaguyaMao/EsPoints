@@ -99,10 +99,17 @@ public class MapPlayerDisplayConfig {
     }
     
     /**
-     * 设置是否显示玩家位置
+     * 设置是否显示玩家位置（服务端管理员指令修改，持久化到磁盘）。
      */
     public void setShowPlayerLocations(boolean showPlayerLocations) {
         this.showPlayerLocations = showPlayerLocations;
         saveConfig();
+    }
+
+    /**
+     * 应用服务端同步的显示开关（仅更新客户端内存态，绝不覆写本地磁盘配置）。
+     */
+    public void applySyncedShowPlayerLocations(boolean showPlayerLocations) {
+        this.showPlayerLocations = showPlayerLocations;
     }
 }

@@ -104,6 +104,8 @@ public final class EspetroBattlefieldIntegration {
     @SubscribeEvent
     public void onBattlefieldCleared(BattlefieldLifecycleEvent.Cleared event) {
         CapturePointManager.getInstance().onBattlefieldCleared();
+        com.example.espoints.tactical.TacticalMarkerManager.reset();
+        com.example.espoints.network.SyncArtilleryZonesMessage.clearAll();
         TacticalMapTileService.get().clear();
         RequestTacticalMapTileMessage.clearAll();
         RequestRateLimiter.clearAll();

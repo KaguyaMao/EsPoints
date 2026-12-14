@@ -34,7 +34,7 @@ public class RequestCapturePointOverviewMessage {
             try {
                 SyncCapturePointOverviewMessage.sendOpenToPlayer(
                     sender,
-                    CapturePointManager.getInstance().getOverviewSerializablePoints()
+                    CapturePointManager.getInstance().getOverviewSerializablePointsFor(sender)
                 );
             } catch (Exception e) {
                 ModLogger.syncError("Failed to send capture point overview: " + e.getMessage());
